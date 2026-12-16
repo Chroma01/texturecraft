@@ -208,8 +208,38 @@ fn extra_uv_sets_follow_vertices_through_flat_faces_and_rebuilt_layouts() {
 }
 
 #[test]
+fn extra_uv_sets_at_the_decoder_limit_warn_about_possible_omissions() {
+    let limit = craft_mesh::gltf::MAX_UV_SETS;
+    for count in [limit - 1, limit, limit + 1] {
+        let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+        let attrs = &mut scene["meshes"][0]["primitives"][0]["attributes"];
+        for i in 1..count {
+            attrs[format!("TEXCOORD_{i}")] = 2.into();
+        }
+        let bytes = serde_json::to_vec(&scene).unwrap();
+        let imported = import_mesh_bytes("many.gltf", &bytes).unwrap();
+        assert_eq!(imported.report.uv_sets, count.min(limit));
+        let warned = imported.report.warnings.iter().any(|message| message.contains("UV sets") && message.contains("limit"));
+        assert_eq!(warned, count >= limit, "{count} input sets");
+    }
+}
+
+#[test]
+fn extra_uv_sets_need_no_flattening_budget_for_bake_attachments() {
+    let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+    scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
+    scene["nodes"] = serde_json::json!([{"mesh":0}, {"mesh":0}]);
+    scene["scenes"][0]["nodes"] = serde_json::json!([0, 1]);
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    assert!(matches!(gltf::read_inner(&bytes, MeshUse::Project, || 0), Err(FormatError::TooLarge(_))));
+    let bake = gltf::read_inner(&bytes, MeshUse::Bake, || 0).unwrap();
+    assert!(bake.extra_uvs.is_empty());
+    assert_eq!(bake.uvs.as_ref().unwrap().len(), bake.positions.len());
+}
+
+#[test]
 fn extra_uv_budget_charges_padding_on_both_sides_of_an_instance() {
-    assert!(gltf::read_inner(&embedded_gltf(), || 0).is_ok());
+    assert!(gltf::read_inner(&embedded_gltf(), MeshUse::Project, || 0).is_ok());
     for normals in [false, true] {
         let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
         if !normals {
@@ -227,14 +257,14 @@ fn extra_uv_budget_charges_padding_on_both_sides_of_an_instance() {
         scene["scenes"][0]["nodes"] = serde_json::json!([0, 1, 2]);
         let bytes = serde_json::to_vec(&scene).unwrap();
         let limit = (2 * 18 * size_of::<Vec2>()) as u64;
-        let raw = gltf::read_inner(&bytes, || limit).unwrap();
+        let raw = gltf::read_inner(&bytes, MeshUse::Project, || limit).unwrap();
         assert_eq!(raw.extra_uvs.len(), 2);
         for set in raw.extra_uvs {
             assert_eq!(set[..6], [Vec2::ZERO; 6]);
             assert!(set[6..12].iter().any(|uv| *uv != Vec2::ZERO));
             assert_eq!(set[12..], [Vec2::ZERO; 6]);
         }
-        assert!(matches!(gltf::read_inner(&bytes, || limit - 1), Err(FormatError::TooLarge(_))));
+        assert!(matches!(gltf::read_inner(&bytes, MeshUse::Project, || limit - 1), Err(FormatError::TooLarge(_))));
     }
 }
 
@@ -244,7 +274,7 @@ fn extra_uv_budget_includes_the_second_layout_during_reopen_and_rebuild() {
     scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
     let bytes = serde_json::to_vec(&scene).unwrap();
     let limit = (6 * size_of::<Vec2>()) as u64;
-    let read = || gltf::read_inner(&bytes, || limit).unwrap();
+    let read = || gltf::read_inner(&bytes, MeshUse::Project, || limit).unwrap();
     let (mesh, _, _) = complete_mesh(read(), MeshUvSource::FromFile).unwrap();
     let saved = corner_uvs(&mesh);
     for source in [MeshUvSource::Saved(&saved), MeshUvSource::Rebuild] {

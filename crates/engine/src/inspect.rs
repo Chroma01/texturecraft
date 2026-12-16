@@ -305,12 +305,15 @@ pub fn texture_set(session: &Session, index: usize) -> Value {
 pub fn session(session: &Session) -> Value {
     let memory = session.memory();
     let texture_set = session.ts();
+    let uv_sets = session.source.uv_set_count();
+    let gltf = session.mesh_source.as_ref().is_some_and(|(ext, _)| matches!(ext.as_str(), "glb" | "gltf"));
     json!({
         "projectOpen": session.project_open,
         "project": session.doc.project.name,
         "mesh": {
             "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(),
-            "materials": session.mesh.materials, "uvSets": session.source.uv_set_count(),
+            "materials": session.mesh.materials, "uvSets": uv_sets,
+            "uvSetLimitReached": gltf && uv_sets >= texturecraft_formats::mesh_import::GLTF_UV_SET_LIMIT,
         },
         "path": session.path,
         "modified": session.modified,

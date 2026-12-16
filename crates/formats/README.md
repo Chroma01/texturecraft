@@ -40,6 +40,12 @@ second copy split at every triangle corner. This is separate from the archive li
 not limit total process memory. The browser has no available RAM reading and relies on fallible
 array reservations. UV-tiled projects keep additional layouts on the source mesh only.
 
+The glTF reader decodes up to eight consecutive UV sets per primitive. The importer warns
+when it reaches this limit because the reader cannot tell whether another set was present.
+High-poly and cage attachments keep their original bytes in the project. Baking uses the
+first UV set. The importer drops the other decoded sets before flattening instances or
+joining high-poly meshes, so those operations need no secondary UV arrays.
+
 FBX and COLLADA polygons are fan-triangulated with one vertex per unique corner. Missing
 normals (OBJ/PLY/FBX/COLLADA) are smooth over welded positions. Missing UVs run
 `texturecraft_geom::unwrap::auto_unwrap` (charts within 60° of their seed normal, principal-axis

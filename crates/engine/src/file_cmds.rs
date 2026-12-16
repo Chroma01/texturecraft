@@ -2011,6 +2011,10 @@ f 1/1 2/2 3/3
     }
 
     fn unnamed_quad_glb(extra_uvs: bool) -> Vec<u8> {
+        quad_with_uv_sets(1 + usize::from(extra_uvs))
+    }
+
+    fn quad_with_uv_sets(count: usize) -> Vec<u8> {
         // A GLB quad whose mesh and node have no name: its one part is named after the file.
         let mut bin: Vec<u8> = [-1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
             .iter()
@@ -2026,8 +2030,8 @@ f 1/1 2/2 3/3
             "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2}]}],
             "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0
         });
-        if extra_uvs {
-            gltf["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 1.into();
+        for index in 1..count {
+            gltf["meshes"][0]["primitives"][0]["attributes"][format!("TEXCOORD_{index}")] = 1.into();
         }
         let mut gltf = gltf.to_string().into_bytes();
         gltf.resize(gltf.len().div_ceil(4) * 4, b' ');
@@ -2048,6 +2052,46 @@ f 1/1 2/2 3/3
         session.reimport_mesh(Some(file), false)?;
         assert_eq!(session.mesh.uv_set_count(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn extra_uv_sets_stay_in_the_files_without_expanding_cages_or_joined_high_polys() {
+        let plain = unnamed_quad_glb(false);
+        let extra = unnamed_quad_glb(true);
+        let mut session = Session::from_mesh_bytes("low.glb", &extra, 128, "quad").unwrap();
+        session.add_high_poly_bytes("first.glb", extra.clone()).unwrap();
+        session.add_high_poly_bytes("second.glb", plain.clone()).unwrap();
+        session.set_cage_bytes("cage.glb", extra.clone()).unwrap();
+        let reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        let resaved = Session::from_project_bytes(&reopened.to_project_bytes().unwrap()).unwrap();
+
+        for s in [&session, &reopened, &resaved] {
+            let meshes = &s.doc.bake_meshes;
+            let cage = meshes.cage.as_ref().unwrap();
+            assert_eq!(meshes.high.len(), 2);
+            assert_eq!(*meshes.high[0].bytes, extra);
+            assert_eq!(*meshes.high[1].bytes, plain);
+            assert_eq!(*cage.bytes, extra);
+            assert_eq!(s.source.uv_set_count(), 2);
+            for input in meshes.high.iter().chain([cage]) {
+                assert!(input.mesh.extra_uvs.is_empty());
+                assert_eq!(input.mesh.uvs, s.source.uvs);
+            }
+            let joined = &meshes.merged_high().unwrap().mesh;
+            assert!(joined.extra_uvs.is_empty());
+            assert_eq!(joined.uvs.len(), meshes.high.iter().map(|m| m.mesh.uvs.len()).sum::<usize>());
+        }
+    }
+
+    #[test]
+    fn extra_uv_sets_report_the_reader_limit_after_reopening_and_reimporting() {
+        let session = Session::from_mesh_bytes("many.glb", &quad_with_uv_sets(9), 128, "many").unwrap();
+        assert!(session.log.iter().any(|entry| entry.message.contains("UV sets") && entry.message.contains("limit")));
+        let mut reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        assert_eq!(crate::inspect::session(&reopened)["mesh"]["uvSetLimitReached"], true);
+        let file = texturecraft_formats::MeshFile { name: "few.glb".into(), bytes: unnamed_quad_glb(true), warnings: Vec::new() };
+        reopened.reimport_mesh(Some(file), false).unwrap();
+        assert_eq!(crate::inspect::session(&reopened)["mesh"]["uvSetLimitReached"], false);
     }
 
     #[test]

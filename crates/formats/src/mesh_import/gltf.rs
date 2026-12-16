@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use texturecraft_geom::glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
-use super::{RawMesh, check_vertices};
+use super::{GLTF_UV_SET_LIMIT, MeshUse, RawMesh, check_vertices};
 use crate::{FormatError, Result, malformed};
 
 const KIND: &str = "glTF";
@@ -15,8 +15,8 @@ const MAX_NODE_VISITS: usize = 1_000_000;
 
 /// A glTF or GLB from its bytes alone: buffers and images in other files must already be folded
 /// in as data URIs ([`super::self_contained_mesh`]).
-pub(crate) fn read(bytes: &[u8]) -> Result<RawMesh> {
-    crate::guard(KIND, || read_inner(bytes, super::external::file_work_budget))
+pub(super) fn read(bytes: &[u8], usage: MeshUse) -> Result<RawMesh> {
+    crate::guard(KIND, || read_inner(bytes, usage, super::external::file_work_budget))
 }
 
 fn limits() -> craft_mesh::Limits {
@@ -34,8 +34,15 @@ fn convert_error(e: craft_mesh::Error) -> FormatError {
     }
 }
 
-pub(super) fn read_inner(bytes: &[u8], budget: impl FnOnce() -> u64) -> Result<RawMesh> {
-    let scene = craft_mesh::gltf::read(bytes, &limits(), &mut craft_mesh::no_external).map_err(convert_error)?;
+pub(super) fn read_inner(bytes: &[u8], usage: MeshUse, budget: impl FnOnce() -> u64) -> Result<RawMesh> {
+    let mut scene = craft_mesh::gltf::read(bytes, &limits(), &mut craft_mesh::no_external).map_err(convert_error)?;
+    if matches!(usage, MeshUse::Bake) {
+        // Bake attachments keep the original file bytes. Drop unused layouts before
+        // flattening instances, so joining high polys never has to pad them either.
+        for mesh in &mut scene.meshes {
+            mesh.uv_sets.truncate(1);
+        }
+    }
     let extra_uv_budget = if scene.meshes.iter().any(|mesh| mesh.uv_sets.len() > 1) { budget() } else { 0 };
     let mut raw = RawMesh { extra_uv_budget, normals: Some(Vec::new()), warnings: scene.warnings.clone(), ..RawMesh::default() };
     let mut attrs = Attrs::default();
@@ -86,6 +93,9 @@ pub(super) fn read_inner(bytes: &[u8], budget: impl FnOnce() -> u64) -> Result<R
         (_, false) => raw.uvs = Some(attrs.uvs),
         (true, true) => raw.warnings.push("some primitives have no UVs; the whole mesh was unwrapped automatically".into()),
         (false, true) => {}
+    }
+    if raw.extra_uvs.len() + 1 >= GLTF_UV_SET_LIMIT {
+        raw.warnings.push(format!("glTF reached the reader limit of {GLTF_UV_SET_LIMIT} UV sets per primitive. The file may contain more UV sets."));
     }
     if attrs.invalid_extra_uv {
         raw.warnings.push("invalid coordinates in additional UV sets were replaced with 0".into());

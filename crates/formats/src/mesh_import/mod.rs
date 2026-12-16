@@ -37,6 +37,8 @@ pub use mesh_uv_source::MeshUvSource;
 
 /// Vertices one mesh can number: its indices are u32
 pub const MAX_VERTICES: usize = u32::MAX as usize;
+/// Number of consecutive texture coordinate attributes decoded per glTF primitive.
+pub const GLTF_UV_SET_LIMIT: usize = craft_mesh::gltf::MAX_UV_SETS;
 /// Layout parameters of the automatic unwrap (padding in texels at this resolution).
 const UNWRAP_RESOLUTION: u32 = 1024;
 const UNWRAP_PADDING: f32 = 4.0;
@@ -306,20 +308,20 @@ pub fn import_mesh_bytes(file_name: &str, bytes: &[u8]) -> Result<ImportedMesh> 
 
 /// Import mesh bytes, optionally rebuilding the UV layout even when the mesh already has UVs.
 pub fn import_mesh_bytes_with_uvs(file_name: &str, bytes: &[u8], rebuild_uvs: bool) -> Result<ImportedMesh> {
-    finish(read(file_name, bytes)?, rebuild_uvs)
+    finish(read(file_name, bytes, MeshUse::Project)?, rebuild_uvs)
 }
 
 /// Import mesh bytes with a saved UV layout ([`corner_uvs`] of the mesh as first imported)
 /// instead of the file's UVs or the automatic unwrap, so the layout does not depend on the
 /// unwrapper of the running version.
 pub fn import_mesh_bytes_with_layout(file_name: &str, bytes: &[u8], corner_uvs: &[Vec2]) -> Result<ImportedMesh> {
-    finish_with_layout(read(file_name, bytes)?, MeshUvSource::Saved(corner_uvs))
+    finish_with_layout(read(file_name, bytes, MeshUse::Project)?, MeshUvSource::Saved(corner_uvs))
 }
 
 /// Read validated geometry for project open and mesh replacement, which keep the project's cameras
 /// and do not need the import dialog's UV coverage report.
 pub fn import_mesh_geometry(file_name: &str, bytes: &[u8], uv_source: MeshUvSource<'_>) -> Result<Mesh> {
-    let (mesh, _, _) = complete_mesh(read(file_name, bytes)?, uv_source)?;
+    let (mesh, _, _) = complete_mesh(read(file_name, bytes, MeshUse::Project)?, uv_source)?;
     Ok(mesh)
 }
 
@@ -353,12 +355,12 @@ pub struct HighPolyMesh {
 }
 
 /// Import a high-poly (or cage) mesh for baking: like [`import_mesh_bytes`], but missing UVs stay
-/// at 0 and no tangents are generated (bakers read positions, normals, colors, UVs and part
+/// at 0 and no tangents are generated (bakers read positions, normals, colors, the first UV set and part
 /// names), so million-triangle meshes import quickly. Base color factors and textures (glTF,
 /// FBX media, usdz packages, and files [`self_contained_mesh`] folded in) come along for the
 /// color map, textures downscaled to [`BASE_COLOR_SIDE`].
 pub fn import_high_poly_bytes(file_name: &str, bytes: &[u8]) -> Result<HighPolyMesh> {
-    let mut raw = read(file_name, bytes)?;
+    let mut raw = read(file_name, bytes, MeshUse::Bake)?;
     let colors = std::mem::take(&mut raw.base_colors);
     let (mut mesh, mut warnings, uvs) = geometry(raw)?;
     let n = mesh.positions.len();
@@ -438,9 +440,14 @@ fn decode_base_color(bytes: &[u8], budget: &mut u64) -> Result<(u32, u32, Vec<[u
     Ok((w, h, rgba))
 }
 
-fn read(file_name: &str, bytes: &[u8]) -> Result<RawMesh> {
+enum MeshUse {
+    Project,
+    Bake,
+}
+
+fn read(file_name: &str, bytes: &[u8], usage: MeshUse) -> Result<RawMesh> {
     let mut raw = match extension(file_name).as_str() {
-        "gltf" | "glb" => gltf::read(bytes)?,
+        "gltf" | "glb" => gltf::read(bytes, usage)?,
         "fbx" => fbx::read(bytes)?,
         "dae" => dae::read(bytes)?,
         "usd" | "usda" | "usdc" | "usdz" => usd::read(file_name, bytes)?,

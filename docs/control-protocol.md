@@ -379,6 +379,10 @@ and the dialog explains that asset-library import is not available yet.
 
 Settings > General > Recent Projects limit controls the retained history (default 10, range 0–100; 0 disables history). Automation uses `ui.set {"prefs":{"recent_projects_limit":10}}`. A lower limit trims the oldest paths immediately.
 
+For glTF and GLB, `session.inspect` reports `mesh.uvSetLimitReached` when a primitive
+reaches the reader's limit of eight UV sets. The source may have more sets than the reader
+returned. `mesh.uvSets` counts the layouts available on the project's source mesh.
+
 Example session:
 
 ```text
