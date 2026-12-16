@@ -86,6 +86,20 @@ impl Mesh {
         usize::from(!self.uvs.is_empty()) + self.extra_uvs.len()
     }
 
+    /// Reimport can reuse the cage and replay strokes when only the extra layouts changed
+    pub fn same_paint_geometry(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || (self.positions == other.positions
+                && self.normals == other.normals
+                && self.tangents == other.tangents
+                && self.uvs == other.uvs
+                && self.colors == other.colors
+                && self.indices == other.indices
+                && self.submeshes == other.submeshes
+                && self.materials == other.materials
+                && self.diagonals == other.diagonals)
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }

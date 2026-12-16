@@ -964,7 +964,7 @@ impl Session {
 
         // The cage uses triangle indices and barycentrics, so it needs identical geometry
         next.doc.bake_meshes.low_base_color = Default::default();
-        if next.doc.bake_meshes.cage.is_some() && *next.mesh != *self.mesh {
+        if next.doc.bake_meshes.cage.is_some() && !next.mesh.same_paint_geometry(&self.mesh) {
             next.doc.bake_meshes.cage = None;
             next.log.warn("Project", "the cage mesh was dropped: the low-poly mesh changed");
         }
@@ -2041,6 +2041,38 @@ f 1/1 2/2 3/3
         glb.extend(b"BIN\0");
         glb.extend(bin);
         glb
+    }
+
+    fn reimport_extra_layout(session: &mut Session) {
+        let file = texturecraft_formats::MeshFile { name: "quad.glb".into(), bytes: unnamed_quad_glb(true), warnings: Vec::new() };
+        session.reimport_mesh(Some(file), false).unwrap();
+        assert_eq!(session.mesh.uv_set_count(), 2);
+    }
+
+    #[test]
+    fn extra_uv_sets_keep_the_cage_when_only_the_secondary_layout_changes() {
+        let mut session = Session::from_mesh_bytes("quad.glb", &unnamed_quad_glb(false), 128, "quad").unwrap();
+        session.doc.bake_meshes.cage = Some(crate::bake::BakeMesh {
+            name: "cage".into(),
+            folder: None,
+            bytes: Default::default(),
+            mesh: session.mesh.clone(),
+            base_color: Vec::new(),
+            fingerprint: 0,
+        });
+        reimport_extra_layout(&mut session);
+        assert!(session.doc.bake_meshes.cage.is_some());
+    }
+
+    #[test]
+    fn extra_uv_sets_keep_the_world_strokes_when_only_the_secondary_layout_changes() {
+        let mut session = Session::from_mesh_bytes("quad.glb", &unnamed_quad_glb(false), 128, "quad").unwrap();
+        crate::execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+        let viewport = texturecraft_geom::glam::Vec2::splat(500.0);
+        session.stroke_points(&[viewport * 0.5], viewport).unwrap();
+        assert!(session.project_file().stroke_replay.is_some());
+        reimport_extra_layout(&mut session);
+        assert!(session.project_file().stroke_replay.is_some());
     }
 
     #[test]
