@@ -19,7 +19,7 @@ use texturecraft_geom::{Mesh, UvGBuffer, primitives};
 use web_time::Instant;
 
 use crate::commands::{CommandSpec, always, bad, normal_format_param, strp, u64p};
-use crate::session::{Document, Session};
+use crate::session::{Document, Session, working_mesh_copy};
 use crate::{EngineError, Result, cmd};
 
 /// Portable shortcut text uses Ctrl for the platform command key.
@@ -162,6 +162,23 @@ fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Op
     import_mesh_geometry(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
 }
 
+/// Exporters read just the working UVs. Borrow unchanged geometry and copy only when
+/// replacing normals or giving a mesh without materials its implicit material.
+fn mesh_for_export(source: &Mesh, recompute_normals: bool, require_material: bool) -> Cow<'_, Mesh> {
+    let add_material = require_material && source.materials.is_empty();
+    if !recompute_normals && !add_material {
+        return Cow::Borrowed(source);
+    }
+    let mut mesh = working_mesh_copy(source);
+    if recompute_normals {
+        mesh.compute_smooth_normals();
+    }
+    if add_material {
+        mesh.materials.push("default".into());
+    }
+    Cow::Owned(mesh)
+}
+
 impl Session {
     /// The working mesh as Wavefront OBJ (with its own UVs, UDIM tiles included).
     pub fn mesh_obj_bytes(&self) -> Result<Vec<u8>> {
@@ -170,10 +187,7 @@ impl Session {
 
     /// [`Session::mesh_obj_bytes`], optionally replacing normals on the exported copy only.
     pub fn mesh_obj_bytes_with_normals(&self, recompute_normals: bool) -> Result<Vec<u8>> {
-        let mut mesh = self.source_mesh();
-        if recompute_normals {
-            mesh.compute_smooth_normals();
-        }
+        let mesh = mesh_for_export(&self.source, recompute_normals, false);
         texturecraft_formats::obj_bytes(&mesh, &self.doc.project.name).map_err(fe)
     }
 
@@ -187,17 +201,8 @@ impl Session {
     pub fn mesh_obj_with_mtl_and_normals(&mut self, stem: &str, recompute_normals: bool) -> Result<(Vec<u8>, texturecraft_formats::NamedFiles)> {
         // OBJ keeps UDIM UVs, while each MTL map can hold only one image
         // Export tiled textures separately with `$udim` names
-        let mut mesh = self.source_mesh();
-        if recompute_normals {
-            mesh.compute_smooth_normals();
-        }
-
-        // A mesh without materials has one implicit material and texture set
-        if mesh.materials.is_empty() {
-            mesh.materials.push("default".into());
-        }
-
-        let files = self.material_files(texturecraft_formats::usd_export_options(), false, mesh.materials.len())?;
+        let files = self.material_files(texturecraft_formats::usd_export_options(), false, self.source.materials.len().max(1))?;
+        let mesh = mesh_for_export(&self.source, recompute_normals, true);
         texturecraft_formats::obj_with_mtl(&mesh, &self.doc.project.name, stem, &files).map_err(fe)
     }
 
@@ -212,10 +217,7 @@ impl Session {
     pub fn mesh_glb_bytes_with_normals(&mut self, recompute_normals: bool) -> Result<Vec<u8>> {
         let files = self.material_files(texturecraft_formats::glb_export_options(), true, self.mesh.materials.len())?;
         let textures: Vec<_> = files.into_iter().map(texturecraft_formats::GlbTextures::from_files).collect();
-        let mut mesh = Cow::Borrowed(self.mesh.as_ref());
-        if recompute_normals {
-            mesh.to_mut().compute_smooth_normals();
-        }
+        let mesh = mesh_for_export(&self.mesh, recompute_normals, false);
 
         texturecraft_formats::glb_bytes(&mesh, &self.doc.project.name, &textures).map_err(fe)
     }
@@ -229,10 +231,7 @@ impl Session {
     /// [`Session::mesh_usd`], optionally replacing normals on the exported copy only.
     pub fn mesh_usd_with_normals(&mut self, format: texturecraft_formats::UsdFormat, recompute_normals: bool) -> Result<texturecraft_formats::UsdExport> {
         let files = self.material_files(texturecraft_formats::usd_export_options(), true, self.mesh.materials.len())?;
-        let mut mesh = Cow::Borrowed(self.mesh.as_ref());
-        if recompute_normals {
-            mesh.to_mut().compute_smooth_normals();
-        }
+        let mesh = mesh_for_export(&self.mesh, recompute_normals, false);
 
         texturecraft_formats::usd_bytes(&mesh, &self.doc.project.name, &files, format).map_err(fe)
     }
@@ -1182,11 +1181,7 @@ fn build_usd_asset(session: &Session, dir: &std::path::Path, exports: &[UsdAsset
         }
     }
 
-    // A mesh without materials has one implicit material (and texture set)
-    let mut mesh = session.source_mesh();
-    if mesh.materials.is_empty() {
-        mesh.materials.push("default".into());
-    }
+    let mesh = mesh_for_export(&session.source, false, true);
     let bindings: Vec<_> =
         (0..mesh.materials.len()).map(|material| session.texture_set_of_material(material).and_then(|set| by_set.remove(&set)).unwrap_or_default()).collect();
     let layer = usd_layer_with_textures(&mesh, &project.name, &bindings).map_err(fe)?;

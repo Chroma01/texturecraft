@@ -2111,17 +2111,10 @@ pub(crate) fn next_mesh_id() -> u64 {
     NEXT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
-/// set is UV-tiled).
-fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
-    let tiled: Vec<_> = project.texture_sets.iter().filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
-    if tiled.is_empty() {
-        return source.clone();
-    }
-
-    // Only the working layout is packed. Keep additional layouts on the source
-    // instead of copying and splitting every set whenever the atlas changes
-    let mut mesh = Mesh {
+/// Copy the mesh for operations on its working layout. Leave the additional UV arrays
+/// on the source so splitting atlas vertices never duplicates those arrays.
+pub(crate) fn working_mesh_copy(source: &Mesh) -> Mesh {
+    Mesh {
         positions: source.positions.clone(),
         normals: source.normals.clone(),
         tangents: source.tangents.clone(),
@@ -2132,7 +2125,18 @@ fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
         submeshes: source.submeshes.clone(),
         materials: source.materials.clone(),
         diagonals: source.diagonals.clone(),
-    };
+    }
+}
+
+/// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
+/// set is UV-tiled).
+fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
+    let tiled: Vec<_> = project.texture_sets.iter().filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
+    if tiled.is_empty() {
+        return source.clone();
+    }
+
+    let mut mesh = working_mesh_copy(source);
     let mut done = BTreeSet::new();
     for (ts, grid) in tiled {
         if done.insert(ts.material) {
