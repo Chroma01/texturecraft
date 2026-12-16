@@ -33,6 +33,12 @@ pub struct MeshReport {
 | `.ply` | ascii, binary little/big endian; `x y z`, `nx ny nz`, `s t` / `u v` / `texture_u texture_v`; n-gons fan-triangulated. |
 | `.stl` | ascii and binary (size-checked, so binary files whose header says `solid` work); flat normals; no UVs. |
 
+On import and project reopen, additional glTF UV arrays share the native **Max RAM for file work**
+allowance measured after decoding the scene. This includes padding on instances without those
+sets and spare array capacity. Restoring or rebuilding the working layout also budgets for a
+second copy split at every triangle corner. This is separate from the archive limit and does
+not limit total process memory. The browser has no available RAM reading.
+
 FBX and COLLADA polygons are fan-triangulated with one vertex per unique corner. Missing
 normals (OBJ/PLY/FBX/COLLADA) are smooth over welded positions. Missing UVs run
 `texturecraft_geom::unwrap::auto_unwrap` (charts within 60° of their seed normal, principal-axis

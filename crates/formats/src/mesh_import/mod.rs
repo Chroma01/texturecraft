@@ -140,6 +140,7 @@ pub(crate) struct RawMesh {
     /// Per-vertex UVs (glTF convention) for every vertex, or None to auto-unwrap.
     pub uvs: Option<Vec<Vec2>>,
     pub extra_uvs: Vec<Vec<Vec2>>,
+    extra_uv_budget: u64,
     /// Per-vertex linear RGBA colors for every vertex, or None.
     pub colors: Option<Vec<Vec4>>,
     /// Triangles (vertex indices) per (material, part name); an empty part is unnamed.
@@ -539,10 +540,12 @@ fn finish_with_layout(mut raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<I
 }
 
 fn complete_mesh(raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec<String>, bool)> {
+    let budget = raw.extra_uv_budget;
     let (mut mesh, mut warnings, uvs) = geometry(raw)?;
     let uvs_generated = match (uv_source, uvs) {
         (MeshUvSource::Saved(layout), authored_uvs) => {
             drop(authored_uvs);
+            gltf::check_remap(&mesh, budget)?;
             apply_corner_uvs(&mut mesh, layout)?;
             true
         }
@@ -557,6 +560,7 @@ fn complete_mesh(raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec
         }
         (source, authored_uvs) => {
             drop(authored_uvs);
+            gltf::check_remap(&mesh, budget)?;
             let charts = auto_unwrap(&mut mesh, UNWRAP_PADDING, UNWRAP_RESOLUTION)?;
             let reason = if matches!(source, MeshUvSource::Rebuild) { "rebuild UVs was selected" } else { "the mesh has no UVs" };
             warnings.push(format!("{reason}; generated an automatic unwrap with {charts} charts"));

@@ -208,6 +208,51 @@ fn extra_uv_sets_follow_vertices_through_flat_faces_and_rebuilt_layouts() {
 }
 
 #[test]
+fn extra_uv_budget_charges_padding_on_both_sides_of_an_instance() {
+    assert!(gltf::read_inner(&embedded_gltf(), || 0).is_ok());
+    for normals in [false, true] {
+        let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+        if !normals {
+            for primitive in scene["meshes"][0]["primitives"].as_array_mut().unwrap() {
+                primitive["attributes"].as_object_mut().unwrap().remove("NORMAL");
+            }
+        }
+        let mut extra = scene["meshes"][0].clone();
+        for primitive in extra["primitives"].as_array_mut().unwrap() {
+            primitive["attributes"]["TEXCOORD_1"] = 2.into();
+            primitive["attributes"]["TEXCOORD_2"] = 2.into();
+        }
+        scene["meshes"].as_array_mut().unwrap().push(extra);
+        scene["nodes"] = serde_json::json!([{"mesh":0}, {"mesh":1}, {"mesh":0}]);
+        scene["scenes"][0]["nodes"] = serde_json::json!([0, 1, 2]);
+        let bytes = serde_json::to_vec(&scene).unwrap();
+        let limit = (2 * 18 * size_of::<Vec2>()) as u64;
+        let raw = gltf::read_inner(&bytes, || limit).unwrap();
+        assert_eq!(raw.extra_uvs.len(), 2);
+        for set in raw.extra_uvs {
+            assert_eq!(set[..6], [Vec2::ZERO; 6]);
+            assert!(set[6..12].iter().any(|uv| *uv != Vec2::ZERO));
+            assert_eq!(set[12..], [Vec2::ZERO; 6]);
+        }
+        assert!(matches!(gltf::read_inner(&bytes, || limit - 1), Err(FormatError::TooLarge(_))));
+    }
+}
+
+#[test]
+fn extra_uv_budget_includes_the_second_layout_during_reopen_and_rebuild() {
+    let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+    scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    let limit = (6 * size_of::<Vec2>()) as u64;
+    let read = || gltf::read_inner(&bytes, || limit).unwrap();
+    let (mesh, _, _) = complete_mesh(read(), MeshUvSource::FromFile).unwrap();
+    let saved = corner_uvs(&mesh);
+    for source in [MeshUvSource::Saved(&saved), MeshUvSource::Rebuild] {
+        assert!(matches!(complete_mesh(read(), source), Err(FormatError::TooLarge(_))));
+    }
+}
+
+#[test]
 fn gltf_mixed_primitive_uvs_warn_and_unwrap_the_whole_mesh() {
     let mut json: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
     let primitives = json["meshes"][0]["primitives"].as_array_mut().unwrap();
