@@ -265,6 +265,16 @@ impl Session {
         Self::from_mesh_source(file_name, Cow::Borrowed(bytes), resolution, name, uv_tiles, rebuild_uvs)
     }
 
+    /// Opening a project and replacing its mesh read geometry without the initial import's report.
+    pub(crate) fn uv_set_limit_warning(&self) -> Option<String> {
+        let (ext, _) = self.mesh_source.as_ref()?;
+        if ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf") {
+            texturecraft_formats::mesh_import::gltf_uv_limit_warning(self.source.uv_set_count())
+        } else {
+            None
+        }
+    }
+
     fn from_mesh_source(file_name: &str, bytes: Cow<'_, [u8]>, resolution: u32, name: &str, uv_tiles: Option<bool>, rebuild_uvs: bool) -> Result<Session> {
         let imported = texturecraft_formats::mesh_import::import_mesh_bytes_with_uvs(file_name, &bytes, rebuild_uvs).map_err(fe)?;
         let extension = ext_of(file_name);
@@ -347,6 +357,7 @@ impl Session {
         session.sync_images();
         session.load_bake_meshes(project_file.high_poly, project_file.cage);
         session.load_bake_paint(project_file.bake_paint);
+        session.log.warnings("Importer", session.uv_set_limit_warning());
         session.log.performance(format!(
             "CPU project setup: mesh {} ms, UV and mesh indexes {} ms, resources {} ms ({} texture sets)",
             mesh_time.duration_since(start).as_millis(),
@@ -989,6 +1000,7 @@ impl Session {
         if next.mesh_source.is_none() {
             next.mesh_source = self.mesh_source.take();
         }
+        next.log.warnings("Importer", next.uv_set_limit_warning());
 
         self.switch_to(next);
 
@@ -2085,13 +2097,25 @@ f 1/1 2/2 3/3
 
     #[test]
     fn extra_uv_sets_report_the_reader_limit_after_reopening_and_reimporting() {
-        let session = Session::from_mesh_bytes("many.glb", &quad_with_uv_sets(9), 128, "many").unwrap();
-        assert!(session.log.iter().any(|entry| entry.message.contains("UV sets") && entry.message.contains("limit")));
+        let warnings = |s: &Session| s.log.iter().filter(|entry| entry.message.contains("UV sets") && entry.message.contains("limit")).count();
+        let bytes = quad_with_uv_sets(9);
+        let session = Session::from_mesh_bytes("many.glb", &bytes, 128, "many").unwrap();
+        assert_eq!(warnings(&session), 1);
         let mut reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
         assert_eq!(crate::inspect::session(&reopened)["mesh"]["uvSetLimitReached"], true);
+        assert_eq!(warnings(&reopened), 1);
+        reopened.reimport_mesh(None, false).unwrap();
+        assert_eq!(warnings(&reopened), 1);
         let file = texturecraft_formats::MeshFile { name: "few.glb".into(), bytes: unnamed_quad_glb(true), warnings: Vec::new() };
         reopened.reimport_mesh(Some(file), false).unwrap();
         assert_eq!(crate::inspect::session(&reopened)["mesh"]["uvSetLimitReached"], false);
+        assert_eq!(warnings(&reopened), 0);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("many.glb");
+        std::fs::write(&path, bytes).unwrap();
+        crate::execute(&mut reopened, "file.changeMesh", &json!({"path": path})).unwrap();
+        assert_eq!(warnings(&reopened), 1);
     }
 
     #[test]

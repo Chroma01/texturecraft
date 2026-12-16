@@ -37,8 +37,6 @@ pub use mesh_uv_source::MeshUvSource;
 
 /// Vertices one mesh can number: its indices are u32
 pub const MAX_VERTICES: usize = u32::MAX as usize;
-/// Number of consecutive texture coordinate attributes decoded per glTF primitive.
-pub const GLTF_UV_SET_LIMIT: usize = craft_mesh::gltf::MAX_UV_SETS;
 /// Layout parameters of the automatic unwrap (padding in texels at this resolution).
 const UNWRAP_RESOLUTION: u32 = 1024;
 const UNWRAP_PADDING: f32 = 4.0;
@@ -443,6 +441,12 @@ fn decode_base_color(bytes: &[u8], budget: &mut u64) -> Result<(u32, u32, Vec<[u
 enum MeshUse {
     Project,
     Bake,
+}
+
+/// At the reader limit we cannot tell whether the file also declared another UV set.
+pub fn gltf_uv_limit_warning(uv_sets: usize) -> Option<String> {
+    let limit = craft_mesh::gltf::MAX_UV_SETS;
+    (uv_sets >= limit).then(|| format!("glTF reached the reader limit of {limit} UV sets per primitive. The file may contain more UV sets."))
 }
 
 fn read(file_name: &str, bytes: &[u8], usage: MeshUse) -> Result<RawMesh> {

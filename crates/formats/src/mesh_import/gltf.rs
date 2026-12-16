@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use texturecraft_geom::glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
-use super::{GLTF_UV_SET_LIMIT, MeshUse, RawMesh, check_vertices};
+use super::{MeshUse, RawMesh, check_vertices};
 use crate::{FormatError, Result, malformed};
 
 const KIND: &str = "glTF";
@@ -94,9 +94,7 @@ pub(super) fn read_inner(bytes: &[u8], usage: MeshUse, budget: impl FnOnce() -> 
         (true, true) => raw.warnings.push("some primitives have no UVs; the whole mesh was unwrapped automatically".into()),
         (false, true) => {}
     }
-    if raw.extra_uvs.len() + 1 >= GLTF_UV_SET_LIMIT {
-        raw.warnings.push(format!("glTF reached the reader limit of {GLTF_UV_SET_LIMIT} UV sets per primitive. The file may contain more UV sets."));
-    }
+    raw.warnings.extend(super::gltf_uv_limit_warning(raw.extra_uvs.len() + 1));
     if attrs.invalid_extra_uv {
         raw.warnings.push("invalid coordinates in additional UV sets were replaced with 0".into());
     }
