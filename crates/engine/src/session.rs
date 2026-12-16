@@ -2119,7 +2119,20 @@ fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
         return source.clone();
     }
 
-    let mut mesh = (**source).clone();
+    // Only the working layout is packed. Keep additional layouts on the source
+    // instead of copying and splitting every set whenever the atlas changes
+    let mut mesh = Mesh {
+        positions: source.positions.clone(),
+        normals: source.normals.clone(),
+        tangents: source.tangents.clone(),
+        uvs: source.uvs.clone(),
+        extra_uvs: Vec::new(),
+        colors: source.colors.clone(),
+        indices: source.indices.clone(),
+        submeshes: source.submeshes.clone(),
+        materials: source.materials.clone(),
+        diagonals: source.diagonals.clone(),
+    };
     let mut done = BTreeSet::new();
     for (ts, grid) in tiled {
         if done.insert(ts.material) {

@@ -310,7 +310,7 @@ pub fn session(session: &Session) -> Value {
         "project": session.doc.project.name,
         "mesh": {
             "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(),
-            "materials": session.mesh.materials, "uvSets": session.mesh.uv_set_count(),
+            "materials": session.mesh.materials, "uvSets": session.source.uv_set_count(),
         },
         "path": session.path,
         "modified": session.modified,

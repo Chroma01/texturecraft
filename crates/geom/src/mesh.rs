@@ -86,6 +86,31 @@ impl Mesh {
         usize::from(!self.uvs.is_empty()) + self.extra_uvs.len()
     }
 
+    /// Copy the additional layouts after a vertex split, given each (old, new) index pair
+    pub fn remapped_extra_uvs(&self, vertices: impl ExactSizeIterator<Item = (u32, u32)>) -> Result<Vec<Vec<Vec2>>> {
+        if self.extra_uvs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut sets = vec![Vec::new(); self.extra_uvs.len()];
+        for set in &mut sets {
+            set.try_reserve_exact(vertices.len()).map_err(|e| GeomError::Invalid(format!("additional UV sets: {e}")))?;
+            set.resize(vertices.len(), Vec2::ZERO);
+        }
+
+        for (old, new) in vertices {
+            for (out, set) in sets.iter_mut().zip(&self.extra_uvs) {
+                let Some(uv) = out.get_mut(new as usize) else {
+                    return Err(GeomError::Invalid("invalid remapped vertex index".into()));
+                };
+
+                *uv = set.get(old as usize).copied().unwrap_or_default();
+            }
+        }
+
+        Ok(sets)
+    }
+
     /// Reimport can reuse the cage and replay strokes when only the extra layouts changed
     pub fn same_paint_geometry(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)

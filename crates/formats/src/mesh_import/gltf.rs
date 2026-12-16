@@ -105,12 +105,10 @@ fn check_capacity(count: usize, needed: usize, budget: u64) -> Result<usize> {
     Ok(limit)
 }
 
-// Both layout builders retain the originals while pushing up to one new vertex per
-// corner. Include spare capacity from geometric Vec growth in both generations
+// Both layout builders retain the originals while allocating up to one new vertex per corner
 pub(super) fn check_remap(mesh: &texturecraft_geom::Mesh, budget: u64) -> Result<()> {
     if let Some(old) = mesh.extra_uvs.iter().map(Vec::capacity).max() {
-        let new = mesh.indices.len().checked_next_power_of_two().unwrap_or(usize::MAX);
-        check_capacity(mesh.extra_uvs.len(), old.saturating_add(new), budget)?;
+        check_capacity(mesh.extra_uvs.len(), old.saturating_add(mesh.indices.len()), budget)?;
     }
 
     Ok(())

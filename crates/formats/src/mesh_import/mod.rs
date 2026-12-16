@@ -584,7 +584,6 @@ fn apply_corner_uvs(mesh: &mut Mesh, layout: &[Vec2]) -> Result<()> {
 
     let mut remapped_vertices = HashMap::with_capacity((mesh.positions.len() * 2).min(layout.len()));
     let (mut positions, mut normals, mut uvs, mut colors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut extra_uvs = vec![Vec::new(); mesh.extra_uvs.len()];
     let mut indices = Vec::with_capacity(mesh.indices.len());
 
     // Geometry supplies contiguous submesh ranges and validates their vertex indices
@@ -601,9 +600,6 @@ fn apply_corner_uvs(mesh: &mut Mesh, layout: &[Vec2]) -> Result<()> {
                     let source = vertex as usize;
                     positions.push(mesh.positions[source]);
                     normals.push(mesh.normals[source]);
-                    for (out, set) in extra_uvs.iter_mut().zip(&mesh.extra_uvs) {
-                        out.push(set.get(source).copied().unwrap_or_default());
-                    }
                     if let Some(color) = mesh.colors.get(source) {
                         colors.push(*color);
                     }
@@ -616,6 +612,7 @@ fn apply_corner_uvs(mesh: &mut Mesh, layout: &[Vec2]) -> Result<()> {
         }
     }
 
+    let extra_uvs = mesh.remapped_extra_uvs(remapped_vertices.iter().map(|(&(source, _, _), &index)| (source, index)))?;
     drop(remapped_vertices);
 
     mesh.positions = positions;

@@ -220,7 +220,6 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     // Rebuild vertices: one per (vertex, chart).
     let mut remap: HashMap<(u32, u32), u32> = HashMap::with_capacity(mesh.positions.len() * 2);
     let (mut positions, mut normals, mut uvs, mut colors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut extra_uvs = vec![Vec::new(); mesh.extra_uvs.len()];
     let mut indices = Vec::with_capacity(mesh.indices.len());
     for (t, &c) in chart_of.iter().enumerate() {
         let Some(ch) = charts.get(c as usize) else { continue };
@@ -232,9 +231,6 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
                 let texel = ch.offset + Vec2::splat(pad) + Vec2::new(q.x - ch.lo.x, ch.hi.y - q.y) * s;
                 positions.push(pos(v));
                 normals.push(mesh.normals.get(v).copied().unwrap_or(Vec3::Y));
-                for (out, set) in extra_uvs.iter_mut().zip(&mesh.extra_uvs) {
-                    out.push(set.get(v).copied().unwrap_or_default());
-                }
                 if let Some(c) = mesh.colors.get(v) {
                     colors.push(*c);
                 }
@@ -244,6 +240,8 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             indices.push(idx);
         }
     }
+
+    let extra_uvs = mesh.remapped_extra_uvs(remap.iter().map(|(&(source, _), &index)| (source, index)))?;
     mesh.positions = positions;
     mesh.normals = normals;
     mesh.uvs = uvs;

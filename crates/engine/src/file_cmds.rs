@@ -2077,6 +2077,27 @@ f 1/1 2/2 3/3
     }
 
     #[test]
+    fn extra_uv_sets_live_only_on_the_source_for_a_tiled_mesh() {
+        let mut glb = unnamed_quad_glb(true);
+
+        // Stretch the two triangles across tiles 1001 and 1002
+        let uv_start = glb.len() - 92 + 48;
+        for vertex in [1, 2] {
+            let offset = uv_start + vertex * 2 * size_of::<f32>();
+            glb[offset..offset + size_of::<f32>()].copy_from_slice(&2.0_f32.to_le_bytes());
+        }
+
+        let session = Session::from_mesh_bytes("quad.glb", &glb, 128, "quad").unwrap();
+        let reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+        for s in [&session, &reopened] {
+            assert_ne!(s.mesh.uvs, s.source.uvs);
+            assert_eq!(s.source.extra_uvs[0], s.source.uvs);
+            assert!(s.mesh.extra_uvs.is_empty());
+            assert_eq!(crate::inspect::session(s)["mesh"]["uvSets"], 2);
+        }
+    }
+
+    #[test]
     fn extra_uv_sets_are_reported_on_import_and_project_reopen() {
         for extra in [false, true] {
             let session = Session::from_mesh_bytes("dir/quad.glb", &unnamed_quad_glb(extra), 128, "quad").unwrap();

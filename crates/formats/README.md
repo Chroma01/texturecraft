@@ -37,7 +37,8 @@ On import and project reopen, additional glTF UV arrays share the native **Max R
 allowance measured after decoding the scene. This includes padding on instances without those
 sets and spare array capacity. Restoring or rebuilding the working layout also budgets for a
 second copy split at every triangle corner. This is separate from the archive limit and does
-not limit total process memory. The browser has no available RAM reading.
+not limit total process memory. The browser has no available RAM reading and relies on fallible
+array reservations. UV-tiled projects keep additional layouts on the source mesh only.
 
 FBX and COLLADA polygons are fan-triangulated with one vertex per unique corner. Missing
 normals (OBJ/PLY/FBX/COLLADA) are smooth over welded positions. Missing UVs run
