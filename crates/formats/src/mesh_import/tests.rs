@@ -173,6 +173,41 @@ fn gltf_embedded_buffers_and_missing_attributes() {
 }
 
 #[test]
+fn extra_uv_sets_follow_vertices_through_flat_faces_and_rebuilt_layouts() {
+    for normals in [false, true] {
+        let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+        let attributes = &mut scene["meshes"][0]["primitives"];
+        for primitive in attributes.as_array_mut().unwrap() {
+            if !normals {
+                primitive["attributes"].as_object_mut().unwrap().remove("NORMAL");
+            }
+        }
+        // A second layout for the second material only, with distinct coordinates
+        let data: Vec<u8> = [0.25f32, 0.75, 0.75, 0.75, 0.25, 0.25].into_iter().flat_map(f32::to_le_bytes).collect();
+        scene["buffers"].as_array_mut().unwrap().push(serde_json::json!({
+            "uri": format!("data:application/octet-stream;base64,{}", base64(&data)), "byteLength": data.len()
+        }));
+        scene["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({"buffer":1,"byteLength":data.len()}));
+        scene["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView":4,"componentType":5126,"count":3,"type":"VEC2"}));
+        scene["meshes"][0]["primitives"][1]["attributes"]["TEXCOORD_1"] = 4.into();
+        let bytes = serde_json::to_vec(&scene).unwrap();
+        let imported = import_mesh_bytes("two.gltf", &bytes).unwrap();
+        assert_eq!(imported.report.uv_sets, 2);
+        let mesh = imported.mesh;
+        let secondary = |mesh: &Mesh| mesh.indices.iter().map(|&i| mesh.extra_uvs[0][i as usize]).collect::<Vec<_>>();
+        let source = secondary(&mesh);
+        assert_eq!(&source[..3], &[Vec2::ZERO; 3]);
+        for (&uv, &i) in source[3..].iter().zip(&mesh.indices[3..]) {
+            assert_eq!(uv, mesh.uvs[i as usize] * 0.5 + Vec2::splat(0.25));
+        }
+        let rebuilt = import_mesh_bytes_with_uvs("two.gltf", &bytes, true).unwrap().mesh;
+        let reopened = import_mesh_bytes_with_layout("two.gltf", &bytes, &corner_uvs(&rebuilt)).unwrap().mesh;
+        assert_eq!(secondary(&rebuilt), source);
+        assert_eq!(secondary(&reopened), source);
+    }
+}
+
+#[test]
 fn gltf_mixed_primitive_uvs_warn_and_unwrap_the_whole_mesh() {
     let mut json: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
     let primitives = json["meshes"][0]["primitives"].as_array_mut().unwrap();

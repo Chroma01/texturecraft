@@ -279,6 +279,9 @@ impl Session {
         session.doc.project.cameras = imported.cameras;
 
         session.log.warnings("Importer", imported.report.warnings);
+        if imported.report.uv_sets > 1 {
+            session.log.info("Importer", format!("Imported {} UV sets. The first is used for painting.", imported.report.uv_sets));
+        }
         session.log.info(
             "Importer",
             format!(
@@ -2007,8 +2010,7 @@ f 1/1 2/2 3/3
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[test]
-    fn unnamed_parts_keep_their_names_and_masks_through_save_and_reopen() {
+    fn unnamed_quad_glb(extra_uvs: bool) -> Vec<u8> {
         // A GLB quad whose mesh and node have no name: its one part is named after the file.
         let mut bin: Vec<u8> = [-1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
             .iter()
@@ -2023,9 +2025,11 @@ f 1/1 2/2 3/3
                 {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"}, {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}],
             "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2}]}],
             "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0
-        })
-        .to_string()
-        .into_bytes();
+        });
+        if extra_uvs {
+            gltf["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 1.into();
+        }
+        let mut gltf = gltf.to_string().into_bytes();
         gltf.resize(gltf.len().div_ceil(4) * 4, b' ');
         let mut glb = b"glTF".to_vec();
         glb.extend(2u32.to_le_bytes());
@@ -2036,6 +2040,26 @@ f 1/1 2/2 3/3
         glb.extend((bin.len() as u32).to_le_bytes());
         glb.extend(b"BIN\0");
         glb.extend(bin);
+        glb
+    }
+
+    #[test]
+    fn extra_uv_sets_are_reported_on_import_and_project_reopen() {
+        for extra in [false, true] {
+            let session = Session::from_mesh_bytes("dir/quad.glb", &unnamed_quad_glb(extra), 128, "quad").unwrap();
+            let reopened = Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap();
+            for s in [&session, &reopened] {
+                assert_eq!(crate::inspect::session(s)["mesh"]["uvSets"], 1 + usize::from(extra));
+                if extra {
+                    assert_eq!(s.mesh.extra_uvs[0], s.mesh.uvs);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unnamed_parts_keep_their_names_and_masks_through_save_and_reopen() {
+        let glb = unnamed_quad_glb(false);
         let mut s = Session::from_mesh_bytes("dir/quad.glb", &glb, 128, "quad").unwrap();
         let parts = |s: &mut Session| crate::execute(s, "textureSet.parts", &Value::Null).unwrap();
         assert_eq!(parts(&mut s), json!(["quad"]));

@@ -86,6 +86,9 @@ fn read_inner(bytes: &[u8]) -> Result<RawMesh> {
         (true, true) => raw.warnings.push("some primitives have no UVs; the whole mesh was unwrapped automatically".into()),
         (false, true) => {}
     }
+    if attrs.invalid_extra_uv {
+        raw.warnings.push("invalid coordinates in additional UV sets were replaced with 0".into());
+    }
     raw.colors = attrs.color_seen.then_some(attrs.colors);
 
     Ok(raw)
@@ -97,6 +100,7 @@ struct Attrs {
     uvs: Vec<Vec2>,
     /// (some primitive had UVs, some primitive had none)
     uv_seen: (bool, bool),
+    invalid_extra_uv: bool,
     /// White where a primitive has no COLOR_0.
     colors: Vec<Vec4>,
     color_seen: bool,
@@ -148,8 +152,24 @@ fn add_part(
         let p = mesh.positions.get(i as usize).copied().unwrap_or_default();
         transform.transform_point3(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
     };
-    let uv_of = |i: u32| -> Vec2 {
-        if i == craft_mesh::NONE { Vec2::ZERO } else { uv_set.and_then(|s| s.get(i as usize)).copied().map(Vec2::from).unwrap_or_default() }
+    // Every TEXCOORD_n uses the same corner index. Pad earlier instances when a later
+    // mesh introduces another set, just as the reader pads primitives in one mesh
+    let extra_count = mesh.uv_sets.len().saturating_sub(1);
+    while raw.extra_uvs.len() < extra_count {
+        raw.extra_uvs.push(vec![Vec2::ZERO; raw.positions.len()]);
+    }
+    let mut push_uv = |index: u32| {
+        let read = |set: usize| mesh.uv_sets.get(set).and_then(|uvs| uvs.get(index as usize)).copied().map(Vec2::from).unwrap_or_default();
+        attrs.uvs.push(read(0));
+        for (i, set) in raw.extra_uvs.iter_mut().enumerate() {
+            let uv = read(i + 1);
+            if uv.is_finite() && uv.abs().max_element() <= texturecraft_geom::mesh::MAX_UV {
+                set.push(uv);
+            } else {
+                attrs.invalid_extra_uv = true;
+                set.push(Vec2::ZERO);
+            }
+        }
     };
     let color_of = |i: u32| -> Vec4 { if has_colors { mesh.colors.get(i as usize).copied().map(Vec4::from).unwrap_or(Vec4::ONE) } else { Vec4::ONE } };
 
@@ -169,7 +189,7 @@ fn add_part(
                         let n = (normal_transform * Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32)).try_normalize().unwrap_or(Vec3::Y);
                         raw.positions.push(pos_of(c.position));
                         raw_normals.push(n);
-                        attrs.uvs.push(uv_of(c.uv));
+                        push_uv(c.uv);
                         attrs.colors.push(color_of(c.position));
                         *e.insert(id as u32)
                     }
@@ -190,7 +210,7 @@ fn add_part(
                 out_tris.push(raw.positions.len() as u32);
                 raw.positions.push(p[k]);
                 raw_normals.push(face);
-                attrs.uvs.push(uv_of(c.uv));
+                push_uv(c.uv);
                 attrs.colors.push(color_of(c.position));
             }
         }
@@ -205,7 +225,7 @@ fn base_color(raw: &mut RawMesh, scene: &craft_mesh::Scene, material: &craft_mes
     let factor = Vec4::from(material.base_color);
     let image = material.base_color_texture.and_then(|info| {
         if info.uv_set != 0 {
-            raw.warnings.push(format!("the base color texture of {name} uses UV set {}; only the first is read", info.uv_set));
+            raw.warnings.push(format!("the base color texture of {name} uses UV set {}; base color import uses only the first set", info.uv_set));
             return None;
         }
 
