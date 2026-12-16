@@ -1089,6 +1089,10 @@ when a signal ends the process. Errors are `error: <message>` on stderr. `--vers
 stderr and exit 2. `info`, `run`, `batch` and `bake` print JSON because agents read it; `commands --json` prints the
 list as JSON where it prints a table without it.
 
+- **Project inspection.** `info project.tcraft` reports the saved project and checks the original embedded
+  mesh for the `uv` report. Built-in meshes have no embedded file and return `uv: null`. If the project
+  opens but the UV report fails, the CLI still prints the inspection with `uv: null`, writes the error
+  to stderr and exits with status 1.
 - **Environment.** `TEXTURECRAFT_CONTROL_TOKEN` is the one variable the CLI reads for a flag (`mcp --bridge`'s
   `--token`; `serve --port` reads it for its own token). The flag wins, an empty or blank variable counts as unset,
   and `--help` never shows its value. No variable grants file access (roots come from `--read-root`/`--write-root`)
