@@ -212,7 +212,12 @@ fn info(args: &InfoArgs, prefs: &DesktopPrefs, out: &mut dyn Write) -> Result<()
     project_info(open(&args.input, None, prefs)?, file, out, import_mesh_bytes)
 }
 
-fn project_info(mut headless: Headless, file: &str, out: &mut dyn Write, import: impl FnOnce(&str, &[u8]) -> formats::Result<ImportedMesh>) -> Result<(), CliError> {
+fn project_info(
+    mut headless: Headless,
+    file: &str,
+    out: &mut dyn Write,
+    import: impl FnOnce(&str, &[u8]) -> formats::Result<ImportedMesh>,
+) -> Result<(), CliError> {
     let mut inspection = headless.inspect();
     inspection["file"] = json!(file);
     inspection["kind"] = json!("project");
