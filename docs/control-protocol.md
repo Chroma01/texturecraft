@@ -1089,6 +1089,11 @@ when a signal ends the process. Errors are `error: <message>` on stderr. `--vers
 stderr and exit 2. `info`, `run`, `batch` and `bake` print JSON because agents read it; `commands --json` prints the
 list as JSON where it prints a table without it.
 
+- **Mesh inspection.** `info model.glb` and `info model.gltf` run the full mesh importer before printing
+  JSON. The report includes import warnings and working UV diagnostics. The importer also retains
+  additional UV sets even though the JSON omits their coordinates. If those sets exceed the
+  "Max RAM for file work" budget, the CLI prints no JSON, writes the read error to stderr and
+  exits with status 1.
 - **Project inspection.** `info project.tcraft` reports the saved project and checks the original embedded
   mesh for the `uv` report. Built-in meshes have no embedded file and return `uv: null`. If the project
   opens but the UV report fails, the CLI still prints the inspection with `uv: null`, writes the error
