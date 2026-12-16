@@ -2043,10 +2043,11 @@ f 1/1 2/2 3/3
         glb
     }
 
-    fn reimport_extra_layout(session: &mut Session) {
+    fn reimport_extra_layout(session: &mut Session) -> crate::Result<()> {
         let file = texturecraft_formats::MeshFile { name: "quad.glb".into(), bytes: unnamed_quad_glb(true), warnings: Vec::new() };
-        session.reimport_mesh(Some(file), false).unwrap();
+        session.reimport_mesh(Some(file), false)?;
         assert_eq!(session.mesh.uv_set_count(), 2);
+        Ok(())
     }
 
     #[test]
@@ -2060,7 +2061,7 @@ f 1/1 2/2 3/3
             base_color: Vec::new(),
             fingerprint: 0,
         });
-        reimport_extra_layout(&mut session);
+        reimport_extra_layout(&mut session).unwrap();
         assert!(session.doc.bake_meshes.cage.is_some());
     }
 
@@ -2071,7 +2072,7 @@ f 1/1 2/2 3/3
         let viewport = texturecraft_geom::glam::Vec2::splat(500.0);
         session.stroke_points(&[viewport * 0.5], viewport).unwrap();
         assert!(session.project_file().stroke_replay.is_some());
-        reimport_extra_layout(&mut session);
+        reimport_extra_layout(&mut session).unwrap();
         assert!(session.project_file().stroke_replay.is_some());
     }
 
