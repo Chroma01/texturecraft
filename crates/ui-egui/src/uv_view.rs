@@ -19,7 +19,7 @@ use craft::ui::canvas::{CanvasSpace, CanvasTool, ToolAction, ToolContext, ToolPa
 use craft::ui::primitives::Draw;
 use egui::{Pos2, Rect};
 use serde::{Deserialize, Serialize};
-use texturecraft_engine::core::TextureSet;
+use texturecraft_engine::core::{BlockScales, TextureSet};
 use texturecraft_engine::geom::glam::Vec2;
 use texturecraft_render::{UV_VIEW_MAX_ZOOM, UV_VIEW_MIN_ZOOM, ViewKind};
 
@@ -136,6 +136,42 @@ impl SavedUvView {
     }
 }
 
+/// How the 2D view's document maps to texture coordinates. The document is the set's full tile grid, `size` texels,
+/// where every tile fills its block; a set of mixed tile resolutions packs a smaller tile into the top-left corner of
+/// its block, so a texture coordinate (packed) and the grid point that shows it differ by that tile's `scales`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UvLayout {
+    /// The document size in texels.
+    pub(crate) size: (u32, u32),
+    /// The packing of the tiles in their blocks; empty when every tile fills its block.
+    pub(crate) scales: BlockScales,
+}
+
+impl UvLayout {
+    /// The layout of `set`, the active texture set; without one a document of one texel.
+    pub(crate) fn of(set: Option<&TextureSet>) -> Self {
+        set.map_or(UvLayout { size: (1, 1), scales: BlockScales::default() }, |set| UvLayout { size: set.size(), scales: set.block_scales() })
+    }
+
+    /// The grid coordinate of document point `at`: the share of the document, before the tiles' packing.
+    pub(crate) fn grid_uv(&self, at: Point) -> Vec2 {
+        let (width, height) = atlas_size(self.size);
+        Vec2::new((at.x / width) as f32, (at.y / height) as f32)
+    }
+
+    /// The packed texture coordinate shown at document point `at`.
+    pub(crate) fn uv_at(&self, at: Point) -> Vec2 {
+        Vec2::from_array(self.scales.atlas_uv(self.grid_uv(at).to_array()))
+    }
+
+    /// The document point that shows the packed texture coordinate `uv`, in the tile `uv` lies in.
+    pub(crate) fn point_of(&self, uv: Vec2) -> Point {
+        let [x, y] = self.scales.view_uv(uv.to_array(), uv.to_array());
+        let (width, height) = atlas_size(self.size);
+        Point::new(f64::from(x) * width, f64::from(y) * height)
+    }
+}
+
 /// The atlas size in texels, at least one each way.
 fn atlas_size(atlas: (u32, u32)) -> (f64, f64) {
     (f64::from(atlas.0.max(1)), f64::from(atlas.1.max(1)))
@@ -218,12 +254,11 @@ fn framed_tile(set: &TextureSet, atlas: (u32, u32)) -> Option<(Point, f64)> {
     let tile = if set.uv_tiles.contains(&1001) { 1001 } else { set.uv_tiles.iter().copied().min()? };
     let (block_x, block_y) = grid.block(tile)?;
 
-    // A tile smaller than its block fills the block's top-left corner
-    let tile_scale = f64::from(set.tile_scale(tile));
+    // Every tile fills its whole block, whatever its resolution
     let (width, height) = atlas_size(atlas);
     let (cols, rows) = (f64::from(grid.cols.max(1)), f64::from(grid.rows.max(1)));
-    let center = Point::new((f64::from(block_x) + tile_scale * 0.5) / cols * width, (f64::from(block_y) + tile_scale * 0.5) / rows * height);
-    Some((center, cols.max(rows) / tile_scale.max(f64::EPSILON)))
+    let center = Point::new((f64::from(block_x) + 0.5) / cols * width, (f64::from(block_y) + 0.5) / rows * height);
+    Some((center, cols.max(rows)))
 }
 
 /// What an Alt chord on the 2D view does for the length of its drag, decided at the press.
@@ -396,5 +431,46 @@ mod tests {
         let (wide, tall) = (extent(uv_visible_bounds(&upright, atlas)), extent(uv_visible_bounds(&turned, atlas)));
         assert!(wide.x > wide.y, "an upright wide view shows more of u than of v: {wide:?}");
         assert!(tall.y > tall.x, "a quarter turn puts the long side along v: {tall:?}");
+    }
+
+    #[test]
+    fn a_smaller_tile_shows_across_its_whole_block() {
+        let mut set = TextureSet::new("Tiles", 0, 128);
+        set.uv_tiles = vec![1001, 1002];
+        set.tile_resolutions.insert(1002, 64);
+        let layout = UvLayout::of(Some(&set));
+        let (width, height) = atlas_size(layout.size);
+
+        // The far corner of tile 1002's block shows the far corner of its packed texels, inside the block
+        let corner = Point::new(width * 0.99, height * 0.99);
+        let uv = layout.uv_at(corner);
+        assert!(uv.x < 0.8 && uv.y < 0.6, "the half-size tile is packed into the block's top-left quarter: {uv:?}");
+        let back = layout.point_of(uv);
+        assert!((back - corner).hypot() < 1e-2, "the packed point shows where it was picked: {back:?}");
+
+        // Tile 1001 fills its block: nothing moves
+        let full = Point::new(width * 0.25, height * 0.5);
+        assert!((layout.point_of(layout.uv_at(full)) - full).hypot() < 1e-6);
+    }
+
+    #[test]
+    fn framing_tile_1001_ignores_the_tile_resolutions() {
+        let mut set = TextureSet::new("Tiles", 0, 128);
+        set.uv_tiles = vec![1001, 1002, 1011];
+
+        // The framed centre as a share of the atlas, and the fit zoom
+        let framed = |set: &TextureSet| {
+            let atlas = set.size();
+            let (center, fit_units) = framed_tile(set, atlas).unwrap();
+            let (width, height) = atlas_size(atlas);
+            (center.x / width, center.y / height, fit_units)
+        };
+        let before = framed(&set);
+
+        set.tile_resolutions.insert(1002, 256);
+        assert_eq!(framed(&set), before, "another tile's resolution moves nothing");
+
+        // Tile 1001 is the lower-left block of a 2 x 2 atlas, framed as one tile alone would be
+        assert_eq!(before, (0.25, 0.75, 2.0));
     }
 }

@@ -29,9 +29,10 @@ pub(crate) fn unavailable<C: Props>(control: C) -> C {
     control.enabled(false).tooltip(tr(NOT_AVAILABLE))
 }
 
-/// "Compute tangent space per fragment" (not available yet, so unticked and disabled).
+/// "Compute tangent space per fragment", shown as the fixed mode it is: ticked and disabled. The 3D view, renderer and
+/// baker reconstruct the bitangent from the interpolated normal and tangent at each sample.
 pub(crate) fn tangent_space_field(ui: &mut Ui) {
-    unavailable(Checkbox::new(Bind::given(false)).label(tr("Compute tangent space per fragment")))
+    unavailable(Checkbox::new(Bind::given(true)).label(tr("Compute tangent space per fragment")))
         .description(tr("Compute the tangent space of normal maps per pixel instead of per vertex"))
         .show(ui);
 }

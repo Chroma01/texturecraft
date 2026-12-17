@@ -122,6 +122,16 @@ fn replacing_the_project_through_the_command_discards_a_pending_pbr_import() {
 }
 
 #[test]
+fn tangent_space_per_fragment_is_checked_and_disabled() {
+    let h = harness();
+
+    let node = h.get_by_role_and_label(Role::CheckBox, "Compute tangent space per fragment");
+    let checkbox = node.accesskit_node();
+    assert!(checkbox.is_disabled(), "it cannot be changed yet");
+    assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::True));
+}
+
+#[test]
 fn the_menu_opens_a_fresh_form_after_cancel() {
     let mut h = harness();
     set(&mut h, "file", json!("/old/mesh.obj"));

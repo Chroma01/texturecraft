@@ -17,7 +17,7 @@ use super::layout::VIEW_3D;
 use super::navigate::{MIN_CAMERA_VIEWPORT, ORBIT_RADIANS_PER_POINT};
 use super::paint_tool::{ViewTarget, ViewportTool};
 use super::path_overlay::PathView;
-use super::sync::{PendingSync, set_highlight, shade};
+use super::sync::{PendingSync, set_highlight, shade_for_view};
 use crate::TextureCraftApp;
 use crate::i18n::tr;
 use crate::nav_view::NavView;
@@ -105,7 +105,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
                 view_id: VIEW_3D,
                 kind: ViewKind::Scene,
                 camera: app.session.camera,
-                shade: Shade { highlight: drop_highlight(app, ui, response), set_hover, ..shade(app) },
+                shade: Shade { highlight: drop_highlight(app, ui, response), set_hover, ..shade_for_view(app, None) },
                 visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
                 overlay: crate::symmetry::scene_overlay(app, rect),
                 // `sync.add` sizes the frame from the space it paints in

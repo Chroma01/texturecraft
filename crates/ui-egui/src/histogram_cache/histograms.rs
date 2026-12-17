@@ -14,7 +14,9 @@ const EDITOR_HEIGHT: f32 = 124.0;
 pub(crate) struct Histograms {
     pub(crate) shown: bool,
     pub(super) checked: Option<HistogramStamp>,
-    auto: Option<(HistogramStamp, LevelsDisplay)>,
+
+    // Auto writes the selected curve only while its destination input bounds are unchanged
+    pending_auto: Option<(HistogramStamp, LevelsDisplay, (f32, f32))>,
     visibility: Option<(HistogramStamp, bool)>,
     pub(super) input: Option<HistogramInput>,
     next: Option<OverviewSnapshot>,
@@ -25,7 +27,7 @@ pub(crate) struct Histograms {
 impl Histograms {
     pub(crate) fn hide(&mut self) {
         self.checked = None;
-        self.auto = None;
+        self.pending_auto = None;
         self.input = None;
         self.next = None;
         self.counts = None;
@@ -45,7 +47,7 @@ impl Histograms {
         }
     }
 
-    pub(crate) fn request_auto(&mut self, session: &Session, request: HistogramRequest, display: LevelsDisplay) {
+    pub(crate) fn request_auto(&mut self, session: &Session, request: HistogramRequest, display: LevelsDisplay, destination_bounds: (f32, f32)) {
         if self.job.is_none() && self.next.is_none() && self.counts.is_none() {
             // An explicit retry may start a fresh snapshot after a failed count or worker launch
             self.checked = None;
@@ -53,7 +55,7 @@ impl Histograms {
 
         let stamp = HistogramStamp::new(session, request);
         self.refresh_input(session, stamp);
-        self.auto = self.input.as_ref().map(|_| (stamp, display));
+        self.pending_auto = self.input.as_ref().map(|_| (stamp, display, destination_bounds));
         self.shown = true;
     }
 
@@ -71,7 +73,7 @@ impl Histograms {
                 self.cancel_job();
                 (self.input, self.next) = refresh.map_or((None, None), |(input, snapshot)| (Some(input), snapshot));
                 self.counts = None;
-                self.auto = None;
+                self.pending_auto = None;
             }
         }
         self.checked = Some(stamp);
@@ -95,11 +97,16 @@ impl Histograms {
         visible
     }
 
-    pub(crate) fn take_auto(&mut self, display: LevelsDisplay) -> bool {
-        if self.auto.is_some_and(|(_, wanted)| wanted != display) {
-            self.auto = None;
+    pub(crate) fn take_auto(&mut self, display: LevelsDisplay, destination_bounds: (f32, f32)) -> bool {
+        if self.pending_auto.is_some_and(|(_, requested_display, requested_bounds)| requested_display != display || requested_bounds != destination_bounds) {
+            self.pending_auto = None;
         }
-        self.counts.is_some() && self.auto.take().is_some()
+
+        self.counts.is_some() && self.pending_auto.take().is_some()
+    }
+
+    pub(crate) fn cancel_auto(&mut self) {
+        self.pending_auto = None;
     }
 
     pub(super) fn collect(&mut self) {
@@ -129,23 +136,23 @@ impl Histograms {
         request: HistogramRequest,
     ) -> Option<&PanelHistogram> {
         let height = match request {
-            HistogramRequest::Levels(..) => EDITOR_HEIGHT,
+            HistogramRequest::Levels(..) | HistogramRequest::CombinedLevels(..) => EDITOR_HEIGHT,
             HistogramRequest::Compare(_) => HISTOGRAM_HEIGHT,
         };
         let graph = egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(ui.available_width(), height));
         let stamp = HistogramStamp::new(session, request);
         if !ui.is_enabled() {
-            self.auto = None;
+            self.pending_auto = None;
             return None;
         }
 
         // A revision alone does not identify changed histogram input
-        if self.auto.is_some_and(|(wanted, _)| !wanted.same_target(stamp)) {
-            self.auto = None;
+        if self.pending_auto.is_some_and(|(requested, _, _)| !requested.same_target(stamp)) {
+            self.pending_auto = None;
         }
 
         let visible = ui.is_rect_visible(graph);
-        if !visible && self.auto.is_none() {
+        if !visible && self.pending_auto.is_none() {
             // A clipped chart reuses current counts but starts work only on explicit Auto
             if self.checked == Some(stamp) && self.counts.is_some() {
                 self.shown = true;
@@ -159,7 +166,7 @@ impl Histograms {
         self.refresh_input(session, stamp);
         self.collect();
 
-        if !visible && self.auto.is_none() {
+        if !visible && self.pending_auto.is_none() {
             return self.counts.as_ref();
         }
 
@@ -183,6 +190,7 @@ impl Histograms {
                 }
             }
         }
+
         self.counts.as_ref()
     }
 }

@@ -119,6 +119,20 @@ fn own_tick(h: &mut Harness<'_, TextureCraftApp>) -> bool {
 }
 
 #[test]
+fn tangent_space_per_fragment_is_checked_and_disabled() {
+    let dir = temp_dir("tangent-space-ticked");
+    let mut h = app_on_a_quad(&dir);
+    h.set_size(egui::vec2(1600.0, 2000.0));
+
+    open_window(&mut h);
+
+    let node = h.get_by_role_and_label(Role::CheckBox, "Compute tangent space per fragment");
+    let checkbox = node.accesskit_node();
+    assert!(checkbox.is_disabled(), "it cannot be changed yet");
+    assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::True));
+}
+
+#[test]
 fn opencolorio_can_be_looked_at_but_changes_nothing() {
     let dir = temp_dir("ocio");
     let mut h = app_on_a_quad(&dir);

@@ -1,7 +1,7 @@
 //! Edit > Project Configuration...: the project's settings in sections, as a framework form dialog. 3D MESH picks
 //! another mesh file for the project or reads the current one again; PROJECT SETTINGS sets the project name and
-//! normal map format and shows the UV tiles. Unsupported options such as tangent space per fragment, physical size
-//! and OpenColorIO are shown disabled.
+//! normal map format and shows the UV tiles. Unsupported options such as physical size and OpenColorIO are shown
+//! disabled; tangent space per fragment is shown disabled and ticked.
 //!
 //! OK is held: the dialog files its draft, [`poll`] runs the commands and answers, so a failing command keeps the
 //! dialog open with the draft.

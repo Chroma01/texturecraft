@@ -10,10 +10,8 @@ use serde_json::json;
 use texturecraft_engine::Session;
 use texturecraft_ui_egui::TextureCraftApp;
 
+use super::modal_dialogs::dropped_path;
 use super::temp_dir::TempDir;
-
-#[path = "modal_dialogs/dropped_path.rs"]
-mod dropped_path;
 
 const TITLE: &str = "Import Resources";
 const PROJECT_CONFIG_TITLE: &str = "Project Configuration";

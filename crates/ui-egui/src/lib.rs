@@ -102,6 +102,7 @@ mod layers_panel;
 mod layout_dialog;
 mod levels_display;
 mod levels_properties;
+mod levels_tab_choices;
 mod list_action;
 pub mod log_panel;
 #[cfg(not(target_arch = "wasm32"))]
@@ -457,6 +458,8 @@ pub struct TextureCraftApp {
     last_project: Option<u64>,
     /// The Levels and Compare histograms.
     pub(crate) histograms: histogram_cache::Histograms,
+    /// The Levels editors' chosen histogram views, by effect.
+    levels_tabs: levels_tab_choices::LevelsTabChoices,
     /// The Layers panel's thumbnails.
     pub(crate) layer_thumbs: craft::ui::primitives::textures::Thumbnails<craft::layers::ui::thumbs::LayerThumb<layers_panel::LayerKey>>,
     /// The Layers panel's view state (its model, reveal and rename).
@@ -730,6 +733,7 @@ impl TextureCraftApp {
             thumbs: thumbs::Thumbs::new(&cc.egui_ctx, activity),
             last_project: None,
             histograms: Default::default(),
+            levels_tabs: Default::default(),
             layer_thumbs: layers_panel::thumbs::thumbnails(&cc.egui_ctx, texturecraft_engine::compose::cache_budget::LedgerShare::default()),
             layers_view: layers_panel::LayersView::default(),
             export_previews: Default::default(),
@@ -829,7 +833,7 @@ impl TextureCraftApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // The first window of the process fixes it; a new folder applies on restart
+            // The first window fixes the data folder until restart
             let _ = DATA_FOLDER.set(data_folder(&app.ui.prefs.data_folder));
             app.samples_folder = user_dir(sample_project::SAMPLES_FOLDER);
             app.session.autosave_dir = Some(user_dir(autosave_name::AUTOSAVE_DIR));
@@ -1765,6 +1769,8 @@ impl eframe::App for TextureCraftApp {
             self.ui.log_id = self.session.log_id;
             self.ui.log_selection = Default::default();
         }
+
+        self.levels_tabs.sync(&self.session);
 
         // The library shelf rescans when the window comes back (MaterialCraft may have sent a material). Logic runs once
         // per frame, so the frame's event is read once.

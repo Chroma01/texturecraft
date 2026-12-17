@@ -35,7 +35,8 @@ fn block_texels(set: &TextureSet, grid: TileGrid) -> (f64, f64) {
     (f64::from(width.max(1)) / f64::from(grid.cols.max(1)), f64::from(height.max(1)) / f64::from(grid.rows.max(1)))
 }
 
-/// The UDIM tile the set paints under screen point `pointer` of `view`, a view of the set's atlas in texels
+/// The UDIM tile the set paints under screen point `pointer` of `view`, a view of the set's atlas in texels. Every
+/// tile fills its whole block, whatever its resolution.
 pub(crate) fn tile_under(view: &CanvasView, set: &TextureSet, grid: TileGrid, pointer: Pos2) -> Option<u32> {
     let at = view.to_doc(pointer);
     let (block_width, block_height) = block_texels(set, grid);
@@ -43,12 +44,7 @@ pub(crate) fn tile_under(view: &CanvasView, set: &TextureSet, grid: TileGrid, po
     if !(column.abs() <= MAX_BLOCK_OFFSET && row.abs() <= MAX_BLOCK_OFFSET) {
         return None;
     }
-    let (block_x, block_y) = (column.floor(), row.floor());
-    let udim = udim_of(grid, block_x as i32, block_y as i32).filter(|udim| set.uv_tiles.contains(udim))?;
-
-    // A tile smaller than its block fills the block's top-left corner
-    let scale = f64::from(set.tile_scale(udim));
-    (column - block_x <= scale && row - block_y <= scale).then_some(udim)
+    udim_of(grid, column.floor() as i32, row.floor() as i32).filter(|udim| set.uv_tiles.contains(udim))
 }
 
 /// The label in the 2D view's bottom-left corner: the texture set and, in a UV tile set with tile info on, the tile
@@ -104,8 +100,8 @@ pub(crate) struct UvTileMarks {
     grid: TileGrid,
     /// One tile's size in atlas texels.
     block: (f64, f64),
-    /// The tiles the set paints and their share of their block, by UDIM number.
-    tiles: Vec<(u32, f32)>,
+    /// The tiles the set paints, by UDIM number.
+    tiles: Vec<u32>,
     /// Whether the tiles' numbers show (the view header's tile info).
     numbers: bool,
 }
@@ -113,14 +109,9 @@ pub(crate) struct UvTileMarks {
 impl UvTileMarks {
     /// The marks of `set`, tiled by `grid`, named `label`; with `numbers` the tiles in view carry their UDIM numbers.
     pub(crate) fn new(label: impl Into<Label>, set: &TextureSet, grid: TileGrid, numbers: bool) -> Self {
-        let mut tiles: Vec<(u32, f32)> = set.uv_tiles.iter().map(|udim| (*udim, set.tile_scale(*udim))).collect();
-        tiles.sort_by_key(|(udim, _)| *udim);
+        let mut tiles = set.uv_tiles.clone();
+        tiles.sort_unstable();
         UvTileMarks { common: Common::new(), grid, block: block_texels(set, grid), tiles, numbers }.label(label)
-    }
-
-    /// The share of its block a tile the set paints fills, `None` for an empty tile.
-    fn painted(&self, udim: u32) -> Option<f32> {
-        self.tiles.binary_search_by_key(&udim, |(tile, _)| *tile).ok().map(|at| self.tiles[at].1)
     }
 }
 
@@ -178,12 +169,11 @@ impl Component for UvTileMarks {
         axis(Point::new(visible.x0, origin.y), Point::new(visible.x1, origin.y), cx.style.u_axis);
         axis(Point::new(origin.x, visible.y0), Point::new(origin.x, visible.y1), cx.style.v_axis);
 
-        // Each tile the set paints, outlined; a tile smaller than its block fills the block's top-left corner
-        for (udim, scale) in &self.tiles {
+        // Each tile the set paints, outlined: every tile fills its whole block, whatever its resolution
+        for udim in &self.tiles {
             let Some((block_x, block_y)) = self.grid.block(*udim) else { continue };
             let (x0, y0) = (f64::from(block_x) * block_width, f64::from(block_y) * block_height);
-            let scale = f64::from(*scale);
-            let tile = DocRect::new(x0, y0, x0 + scale * block_width, y0 + scale * block_height);
+            let tile = DocRect::new(x0, y0, x0 + block_width, y0 + block_height);
             draw.stroke(&PaintShape::Polygon(view.quad(tile).to_vec()), StrokeWidth::Thin, cx.style.outline);
         }
 
@@ -200,15 +190,11 @@ impl Component for UvTileMarks {
         for block_y in blocks(visible.y0, visible.y1, block_height) {
             for block_x in blocks(visible.x0, visible.x1, block_width) {
                 let Some(udim) = udim_of(self.grid, block_x, block_y) else { continue };
-                let painted = self.painted(udim);
-
-                // A tile smaller than its block fills the block's top-left corner
-                let scale = f64::from(painted.unwrap_or(1.0));
-                let corner = view.to_screen(Point::new(f64::from(block_x) * block_width, (f64::from(block_y) + scale) * block_height));
+                let corner = view.to_screen(Point::new(f64::from(block_x) * block_width, (f64::from(block_y) + 1.0) * block_height));
                 if !shown.contains(corner) {
                     continue;
                 }
-                if painted.is_some() {
+                if self.tiles.binary_search(&udim).is_ok() {
                     number_box(&draw, corner, udim, cx.style);
                 } else {
                     draw.faded(EMPTY_NUMBER_STRENGTH, |draw| number_box(draw, corner, udim, cx.style));
@@ -293,7 +279,7 @@ mod tests {
 
     #[test]
     fn the_tile_under_the_pointer_is_one_the_set_paints() {
-        let set = tiled_set();
+        let mut set = tiled_set();
         let grid = set.tile_grid().unwrap();
         let view = view_of(&set, 0.0);
 
@@ -303,6 +289,14 @@ mod tests {
         assert_eq!(tile_under(&view, &set, grid, pos2(150.0, 150.0)), Some(1011));
         assert_eq!(tile_under(&view, &set, grid, pos2(250.0, 150.0)), None, "1012 is empty");
         assert_eq!(tile_under(&view, &set, grid, pos2(20.0, 20.0)), None, "outside the atlas");
+
+        // A tile of another resolution still fills its whole block
+        set.tile_resolutions.insert(1002, 64);
+        let view = view_of(&set, 0.0);
+        assert_eq!(tile_under(&view, &set, grid, pos2(290.0, 290.0)), Some(1002));
+        set.tile_resolutions.insert(1002, 256);
+        let view = view_of(&set, 0.0);
+        assert_eq!(tile_under(&view, &set, grid, pos2(190.0, 290.0)), Some(1001));
     }
 
     #[test]

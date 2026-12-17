@@ -18,6 +18,7 @@ use serde_json::json;
 use texturecraft_engine::core::BakePaintTarget;
 
 use crate::TextureCraftApp;
+use crate::uv_view::UvLayout;
 
 /// At most this many texels a side in the shown map: the overlay is a guide, not the map
 const MAP_PREVIEW_SIDE: usize = 256;
@@ -37,6 +38,31 @@ fn paint_command(target: BakePaintTarget) -> &'static str {
 fn atlas(app: &TextureCraftApp) -> (f64, f64) {
     let (width, height) = app.session.doc.project.texture_sets.get(app.session.ts()).map_or((1, 1), |set| set.size());
     (f64::from(width.max(1)), f64::from(height.max(1)))
+}
+
+/// Where the painted map shows: each tile the set paints, its whole block in the 2D view's document (texels) and the
+/// part of the map its packed texels take (a tile of a lower resolution takes the top-left corner of its block). Empty
+/// when every tile fills its block: the map then covers the whole atlas.
+fn map_quads(app: &TextureCraftApp) -> Vec<(DocRect, Rect)> {
+    let Some(set) = app.session.doc.project.texture_sets.get(app.session.ts()) else { return Vec::new() };
+    let layout = UvLayout::of(Some(set));
+    let (block, _, scales) = layout.scales.layout();
+    let Some(grid) = set.tile_grid().filter(|_| !scales.is_empty()) else { return Vec::new() };
+
+    let (width, height) = atlas(app);
+    let (cols, rows) = (f64::from(grid.cols.max(1)), f64::from(grid.rows.max(1)));
+    set.uv_tiles
+        .iter()
+        .filter_map(|&udim| grid.block(udim))
+        .map(|(x, y)| {
+            let shown =
+                DocRect::new(f64::from(x) * width / cols, f64::from(y) * height / rows, f64::from(x + 1) * width / cols, f64::from(y + 1) * height / rows);
+            let scale = layout.scales.at(x * block, y * block);
+            let (u, v) = (x as f32 / cols as f32, y as f32 / rows as f32);
+            let packed = Rect::from_min_max(pos2(u, v), pos2(u + scale / cols as f32, v + scale / rows as f32));
+            (shown, packed)
+        })
+        .collect()
 }
 
 /// The bake stroke in progress: the texture coordinates of its last dab, from which the next drag step paints on.
@@ -65,11 +91,9 @@ impl<'a> BakePaintTool<'a> {
         app.ui.mode == crate::state::Mode::Baking && app.ui.bake_paint_brush.on
     }
 
-    /// The texture coordinates under screen point `at`.
+    /// The packed texture coordinates shown under screen point `at`, as the painted map and the commands read them.
     fn uv_at(&self, view: &CanvasView, at: egui::Pos2) -> [f32; 2] {
-        let (width, height) = atlas(self.app);
-        let doc = view.to_doc(at);
-        [(doc.x / width) as f32, (doc.y / height) as f32]
+        UvLayout::of(self.app.session.doc.project.texture_sets.get(self.app.session.ts())).uv_at(view.to_doc(at)).to_array()
     }
 
     /// Paints from the stroke's last dab, if `continues`, to `uv`; the dab becomes the stroke's last when the command ran.
@@ -164,6 +188,8 @@ pub(crate) struct BakePaintMap {
     common: Common,
     /// The atlas in texels: the map covers all of it.
     atlas: (f64, f64),
+    /// Each tile's block and its part of the map, when the tiles' resolutions differ ([`map_quads`]).
+    quads: Vec<(DocRect, Rect)>,
     /// What the map's picture is of: the set, the target and the session's revision.
     revision: (usize, u8, u64),
     strength: StrengthSource,
@@ -190,14 +216,17 @@ impl BakePaintMap {
             }
             MapStrength { size: [shown_width, shown_height], values }
         });
-        Some(BakePaintMap { common: Common::new(), atlas: atlas(app), revision: (ts, target as u8, app.session.revision), strength }.label(label))
+        Some(
+            BakePaintMap { common: Common::new(), atlas: atlas(app), quads: map_quads(app), revision: (ts, target as u8, app.session.revision), strength }
+                .label(label),
+        )
     }
 }
 
 /// The suite's instance: a ramp painted across a 64 × 64 atlas.
 fn sample_map() -> BakePaintMap {
     let strength: StrengthSource = Arc::new(|| MapStrength { size: [16, 16], values: (0..256).map(|at| ((at % 16) * 16) as u8).collect() });
-    BakePaintMap { common: Common::new(), atlas: (64.0, 64.0), revision: (0, 0, 0), strength }.label("Painted skew")
+    BakePaintMap { common: Common::new(), atlas: (64.0, 64.0), quads: Vec::new(), revision: (0, 0, 0), strength }.label("Painted skew")
 }
 
 impl Component for BakePaintMap {
@@ -229,8 +258,13 @@ impl Component for BakePaintMap {
                 values.iter().flat_map(|value| [ink.r(), ink.g(), ink.b(), (f32::from(*value) * MAP_OPACITY * f32::from(ink.a()) / 255.0) as u8]).collect();
             egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
         });
-        let corners = space.view.quad(DocRect::from_origin_size(Point::ORIGIN, (self.atlas.0, self.atlas.1)));
-        draw.texture_quad(corners, texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        if self.quads.is_empty() {
+            let corners = space.view.quad(DocRect::from_origin_size(Point::ORIGIN, (self.atlas.0, self.atlas.1)));
+            draw.texture_quad(corners, texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        }
+        for (shown, packed) in &self.quads {
+            draw.texture_quad(space.view.quad(*shown), texture, *packed);
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {

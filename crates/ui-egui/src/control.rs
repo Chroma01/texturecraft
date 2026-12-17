@@ -459,7 +459,7 @@ fn refresh_draft_preferences(draft: &mut Prefs, previous: &Prefs, current: &Pref
 /// Keeps in `ui`, from `current`, each session field that is not serialized and that `patch` does
 /// not name: `ui.set` builds `ui` from the serialized state, which leaves these fields at their
 /// defaults.
-// PLAN: the list is the `skip_serializing` session fields of `UiState` (S-K24): `layer_stack`, `texture_sets` (ly.A4), `filter_picker`, `levels_display`, `property_views` (pp.A19) and `uv_view` (vp.A9) are hub-state's fields; a session field added there joins this list.
+// PLAN: the list is the `skip_serializing` session fields of `UiState` (S-K24): `layer_stack`, `texture_sets` (ly.A4), `filter_picker`, `property_views` (pp.A19) and `uv_view` (vp.A9) are hub-state's fields; a session field added there joins this list.
 fn keep_unnamed_session_fields(ui: &mut crate::UiState, current: &mut crate::UiState, patch: &serde_json::Map<String, Value>) {
     macro_rules! keep {
         ($($field:ident),+ $(,)?) => {
@@ -471,7 +471,7 @@ fn keep_unnamed_session_fields(ui: &mut crate::UiState, current: &mut crate::UiS
         };
     }
 
-    keep!(filter_picker, levels_display, property_views, layer_stack, texture_sets, log_selection, log_id, history_follow, uv_view);
+    keep!(filter_picker, property_views, layer_stack, texture_sets, log_selection, log_id, history_follow, uv_view);
 }
 
 /// The banners `ui.banner` sets, found by their `key`.

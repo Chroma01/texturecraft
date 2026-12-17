@@ -14,7 +14,6 @@ use texturecraft_engine::core::{BakedMap, Channel, ChannelBlend, NormalFormat};
 use crate::docking::Dock;
 use crate::fill_panel::FillKey;
 use crate::keymap::Keymap;
-use crate::levels_display::LevelsDisplay;
 use crate::saved_search::SavedSearch;
 use crate::shelf_custom_preview::ShelfCustomPreview;
 use crate::shelf_favorite::ShelfFavorite;
@@ -801,9 +800,6 @@ pub struct UiState {
     /// The filter effect whose filter picker is open.
     #[serde(default, skip_serializing)]
     pub(crate) filter_picker: Option<u64>,
-    /// The histogram each levels effect shows, by effect id.
-    #[serde(default, skip_serializing)]
-    pub(crate) levels_display: BTreeMap<u64, LevelsDisplay>,
     /// The Properties panel's link toggles and fill modes.
     #[serde(default, skip_serializing)]
     pub(crate) property_views: PropertyViews,
@@ -1048,7 +1044,6 @@ impl Default for UiState {
             layer_picker: LayerPicker::default(),
             shader_picker: PresetState::default(),
             filter_picker: None,
-            levels_display: BTreeMap::new(),
             property_views: PropertyViews::default(),
             mesh_wireframe: false,
             wireframe_opacity: default_wireframe_opacity(),
@@ -1361,7 +1356,6 @@ mod tests {
             "layer_stack",
             "texture_sets",
             "filter_picker",
-            "levels_display",
             "property_views",
             "history_follow",
             "baking_log_folded",
@@ -1385,7 +1379,6 @@ mod tests {
         fields.insert("bake_presets_open".into(), true.into());
         fields.insert("new_project_maps".into(), serde_json::json!(["brick_normal.png"]));
         fields.insert("texture_sets".into(), serde_json::to_value(TextureSetView::default()).unwrap());
-        fields.insert("levels_display".into(), serde_json::json!({}));
         fields.insert("property_views".into(), serde_json::json!({}));
         let loaded: UiState = serde_json::from_value(patched).expect("a value under a session key still loads");
         assert_eq!(loaded, ui);

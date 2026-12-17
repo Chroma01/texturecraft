@@ -9,7 +9,6 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use craft::behavior::kurbo::Point;
 use craft::behavior::{
     CancelReason, Cursor, CursorBadge, CursorIcon, GesturePhase, HitLevel, HitPriority, HitShape, Metrics, PaintedCursor, PartKey, PointerButton, PressPhase,
     Sense,
@@ -29,6 +28,7 @@ use texturecraft_engine::{PathState, Tool};
 
 use crate::TextureCraftApp;
 use crate::i18n::tr;
+use crate::uv_view::UvLayout;
 
 /// Control point and curve grab radius (points)
 const HANDLE_GRAB: f32 = 8.0;
@@ -92,19 +92,16 @@ impl PathView {
         }
     }
 
-    /// The 2D view whose canvas `space` shows the texture `atlas` texels wide and high: a texture coordinate is
-    /// `atlas` texels per unit in the canvas's document
-    pub(crate) fn view_2d(space: CanvasSpace, atlas: (u32, u32)) -> Self {
-        let (width, height) = (f64::from(atlas.0.max(1)), f64::from(atlas.1.max(1)));
+    /// The 2D view whose canvas `space` shows the texture laid out by `layout`: a path point is a packed texture
+    /// coordinate, shown in the full tile grid of the canvas's document
+    pub(crate) fn view_2d(space: CanvasSpace, layout: UvLayout) -> Self {
         let view = space.view;
+        let place_layout = layout.clone();
         PathView {
             uv: true,
             rect: view.rect,
-            show: Box::new(move |_: &TextureCraftApp, point: Vec3| Some(view.to_screen(Point::new(f64::from(point.x) * width, f64::from(point.y) * height)))),
-            place: Box::new(move |_: &TextureCraftApp, at: Pos2| {
-                let texel = view.to_doc(at);
-                Some(Vec3::new((texel.x / width) as f32, (texel.y / height) as f32, 0.0))
-            }),
+            show: Box::new(move |_: &TextureCraftApp, point: Vec3| Some(view.to_screen(layout.point_of(point.truncate())))),
+            place: Box::new(move |_: &TextureCraftApp, at: Pos2| Some(place_layout.uv_at(view.to_doc(at)).extend(0.0))),
         }
     }
 

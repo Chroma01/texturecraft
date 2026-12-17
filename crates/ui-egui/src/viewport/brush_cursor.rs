@@ -3,7 +3,6 @@
 //! The 2D view asks the host for a painted brush cursor ([`BrushCursor`]) in texels; the 3D view hides the pointer
 //! over the model and draws the outline projected onto the surface itself ([`paint`]), as the stamp lies there.
 
-use craft::behavior::kurbo::Point;
 use craft::behavior::{CanvasView, Cursor, CursorIcon, PaintedCursor};
 use craft::ui::canvas::{CanvasSpace, ToolContext};
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, SourceMarker, TipRings};
@@ -17,6 +16,7 @@ use texturecraft_engine::paint::{BrushAlpha, BrushSettings};
 use super::paint_tool::{Gesture, ViewTarget, brush_tool, clone_source_held, layer_pick_held, tool_acts};
 use crate::TextureCraftApp;
 use crate::i18n::tr;
+use crate::uv_view::UvLayout;
 use crate::viewport::project;
 
 /// Segments of the brush outline and hardness ring
@@ -228,14 +228,10 @@ pub(crate) fn clone_marker(app: &TextureCraftApp, ui: &mut Ui, target: ViewTarge
             view.to_doc(screen)
         }
         ViewTarget::Uv => {
-            let (width, height) = atlas(app);
-            let (width, height) = (f64::from(width), f64::from(height));
-            let pointer_uv = hover.map(|pointer| {
-                let texel = view.to_doc(pointer);
-                Vec2::new((texel.x / width) as f32, (texel.y / height) as f32)
-            });
+            let layout = UvLayout::of(app.session.doc.project.texture_sets.get(app.session.ts()));
+            let pointer_uv = hover.map(|pointer| layout.uv_at(view.to_doc(pointer)));
             let Some(source) = app.session.clone_source_marker_uv(pointer_uv) else { return };
-            Point::new(f64::from(source.x) * width, f64::from(source.y) * height)
+            layout.point_of(source)
         }
     };
     let _ = SourceMarker::new(tr("Clone source").to_owned(), at).show_at(ui, view.rect);

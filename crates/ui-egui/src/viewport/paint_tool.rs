@@ -35,6 +35,7 @@ use crate::surface_paint_point::SurfacePaintPoint;
 // PLAN: tools-w9 re-exports `SymmetryHandles` from `symmetry` and makes `plane_pick` a `pub(crate) mod` (pt.T19, pt.T20); the module is private at the base.
 use crate::symmetry::{SymmetryHandles, plane_pick};
 use crate::uv_paint_point::UvPaintPoint;
+use crate::uv_view::UvLayout;
 
 /// Reads whether a hold chord is down in this pass, as the tool host saw it (`ToolContext::held_chord`): the chord and
 /// the modifiers beside it a stroke may add.
@@ -247,7 +248,7 @@ pub(crate) fn shift_line(app: &TextureCraftApp, target: ViewTarget, space: &Canv
             view.rect.min + egui::vec2(anchor.x, anchor.y)
         }
         ViewTarget::Uv if projection_hint_shown(app) => return None,
-        ViewTarget::Uv => uv_to_screen(view, atlas(app), app.last_paint_uv?.uv_for(&app.session)?),
+        ViewTarget::Uv => uv_to_screen(view, &atlas(app), app.last_paint_uv?.uv_for(&app.session)?),
     };
     let to = if snap { snapped_end(from, pointer) } else { pointer };
     Some((view.to_doc(from), view.to_doc(to)))
@@ -286,20 +287,19 @@ fn local(rect: Rect, at: Pos2) -> Vec2 {
     Vec2::new(at.x - rect.left(), at.y - rect.top())
 }
 
-/// The active texture set's atlas size in texels: the 2D view's document size.
-fn atlas(app: &TextureCraftApp) -> (u32, u32) {
-    app.session.doc.project.texture_sets.get(app.session.ts()).map_or((1, 1), |set| set.size())
+/// The active texture set's layout: the 2D view's document and how its tiles pack into the texture.
+fn atlas(app: &TextureCraftApp) -> UvLayout {
+    UvLayout::of(app.session.doc.project.texture_sets.get(app.session.ts()))
 }
 
-/// The UV under the screen point `at` of the 2D view.
-fn to_uv(view: &CanvasView, (width, height): (u32, u32), at: Pos2) -> Vec2 {
-    let texel = view.to_doc(at);
-    Vec2::new((texel.x / f64::from(width.max(1))) as f32, (texel.y / f64::from(height.max(1))) as f32)
+/// The packed texture coordinate under the screen point `at` of the 2D view.
+fn to_uv(view: &CanvasView, layout: &UvLayout, at: Pos2) -> Vec2 {
+    layout.uv_at(view.to_doc(at))
 }
 
-/// Where `uv` is on screen in the 2D view.
-fn uv_to_screen(view: &CanvasView, (width, height): (u32, u32), uv: Vec2) -> Pos2 {
-    view.to_screen(Point::new(f64::from(uv.x) * f64::from(width), f64::from(uv.y) * f64::from(height)))
+/// Where the packed texture coordinate `uv` is on screen in the 2D view.
+fn uv_to_screen(view: &CanvasView, layout: &UvLayout, uv: Vec2) -> Pos2 {
+    view.to_screen(layout.point_of(uv))
 }
 
 /// Remembers the model point under viewport pixel `screen` as the start of the next Shift-click line.
@@ -430,7 +430,7 @@ fn pick(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&CanvasView>
                 json!({"x": pixel.x, "y": pixel.y, "viewport": [viewport.x, viewport.y]})
             }
             ViewTarget::Uv => {
-                let uv = to_uv(view?, atlas(app), at);
+                let uv = to_uv(view?, &atlas(app), at);
                 json!({"uv": [uv.x, uv.y]})
             }
         };
@@ -503,10 +503,10 @@ fn begin_stroke(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&Can
             let atlas = atlas(app);
             let line_start = app.last_paint_uv.filter(|_| continued).and_then(|point| point.uv_for(&app.session));
             let end = match line_start {
-                Some(start) if snap => snapped_end(uv_to_screen(view, atlas, start), pointer.pos),
+                Some(start) if snap => snapped_end(uv_to_screen(view, &atlas, start), pointer.pos),
                 _ => pointer.pos,
             };
-            let uv = to_uv(view, atlas, end);
+            let uv = to_uv(view, &atlas, end);
             if let Err(error) = app.session.begin_stroke_uv(line_start.unwrap_or(uv), pressure) {
                 app.toast(error.to_string(), true);
                 return ToolAction::Done;
@@ -553,7 +553,7 @@ fn drag_fill_box(
         }
         (ViewTarget::Uv, Some(view)) => {
             let atlas = atlas(app);
-            app.session.drag_polygon_fill_box_uv(to_uv(view, atlas, origin), to_uv(view, atlas, opposite))
+            app.session.drag_polygon_fill_box_uv(to_uv(view, &atlas, origin), to_uv(view, &atlas, opposite))
         }
         (ViewTarget::Uv, None) => Ok(0),
     }
@@ -566,9 +566,10 @@ fn fill_at(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&CanvasVi
             let viewport = app.session.viewport;
             app.session.polygon_fill(local(rect, at), viewport)
         }
+        // A click picks the triangle shown under it, in the full tile grid, and fills it in its packed texels
         (ViewTarget::Uv, Some(view)) => {
-            let uv = to_uv(view, atlas(app), at);
-            app.session.polygon_fill_uv(uv)
+            let uv = atlas(app).grid_uv(view.to_doc(at));
+            app.session.polygon_fill_view_uv(uv)
         }
         (ViewTarget::Uv, None) => Ok(0),
     }
@@ -652,7 +653,7 @@ impl CanvasTool for ViewportTool<'_> {
                     app.run("tool.cloneSource", json!({"x": at.x, "y": at.y, "viewport": [viewport.x, viewport.y]}));
                 }
                 (ViewTarget::Uv, Some(view)) => {
-                    let uv = to_uv(view, atlas(app), pointer.pos);
+                    let uv = to_uv(view, &atlas(app), pointer.pos);
                     app.run("tool.cloneSource", json!({"uv": [uv.x, uv.y]}));
                 }
                 (ViewTarget::Uv, None) => {}
@@ -757,7 +758,7 @@ impl CanvasTool for ViewportTool<'_> {
                             remember_line_anchor(app, at);
                         }
                         (ViewTarget::Uv, Some(view)) => {
-                            let uv = to_uv(view, atlas(app), pointer.pos);
+                            let uv = to_uv(view, &atlas(app), pointer.pos);
                             app.session.continue_stroke_uv(uv, pressure);
                             *end = Some(UvPaintPoint::new(&app.session, uv));
                         }

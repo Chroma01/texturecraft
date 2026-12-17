@@ -32,7 +32,8 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
     let rect = ui.max_rect();
     let pixels_per_point = ui.ctx().pixels_per_point();
     let ts = app.session.ts();
-    let atlas = app.session.doc.project.texture_sets.get(ts).map_or((1, 1), |set| set.size());
+    let layout = uv_view::UvLayout::of(app.session.doc.project.texture_sets.get(ts));
+    let atlas = layout.size;
 
     // A divider drag keeps the texture on screen; a layout change or a window resize refits it
     if let Some((before, after)) = divider_move {
@@ -98,14 +99,14 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
                     if let Some(pointer) = craft::ui::runtime::pointer::hover_point_in(ui.ctx(), body.rect) {
                         let at = space.view.to_doc(pointer);
                         if (0.0..=width).contains(&at.x) && (0.0..=height).contains(&at.y) {
-                            sync.hover_uv = Some(texturecraft_engine::geom::glam::Vec2::new((at.x / width) as f32, (at.y / height) as f32));
+                            sync.hover_uv = Some(layout.uv_at(at));
                         }
                     }
 
                     // PLAN: the fill box is drawn by `ViewportTool::paint` from its held `Gesture::FillBox` (viewport-w7); the pane has no box of its own to show.
                     show_marks(app, ui, body.rect, (width, height));
                     if tool_acts(app) && app.session.tool.tool == Tool::Path {
-                        crate::viewport::path_overlay::show(app, ui, &crate::viewport::path_overlay::PathView::view_2d(space, atlas));
+                        crate::viewport::path_overlay::show(app, ui, &crate::viewport::path_overlay::PathView::view_2d(space, layout.clone()));
                     }
                     crate::viewport::brush_cursor::clone_marker(app, ui, ToolTarget::Uv, &space);
                     crate::viewport::brush_adjust::preview(app, ui, &space);

@@ -77,7 +77,7 @@ fn layout(app: &TextureCraftApp) -> Layout {
         }
     }
     for (name, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("Window", MenuRole::Window), ("Help", MenuRole::Help)] {
-        bar.tag_menu(&tr(name), role);
+        bar.tag_menu(tr(name), role);
     }
     bar.tag_item(&CommandRef::new("ui.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("ui.settings"), ItemRole::Settings);

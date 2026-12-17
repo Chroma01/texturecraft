@@ -9,10 +9,8 @@ use serde_json::json;
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::i18n::trf;
 
+use super::modal_dialogs::dropped_path;
 use super::temp_dir::TempDir;
-
-#[path = "modal_dialogs/dropped_path.rs"]
-mod dropped_path;
 
 fn harness() -> Harness<'static, TextureCraftApp> {
     let session = texturecraft_engine::sample_session(128, 64).unwrap();

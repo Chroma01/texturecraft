@@ -2,8 +2,9 @@
 //! own modal behaviour (focus return, Tab containment, keys to the top dialog only) is the framework's to test; these
 //! trials check that the app's pieces stay behind a dialog the app opened.
 
+/// The window drop of a file by path, shared with the other trials that drop files
 #[cfg(not(target_arch = "wasm32"))]
-mod dropped_path;
+pub(crate) mod dropped_path;
 
 use egui::{Key, Modifiers, Role, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::Harness;
