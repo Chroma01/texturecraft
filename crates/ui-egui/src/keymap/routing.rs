@@ -3,21 +3,23 @@
 
 use super::{Bindings, Mouse, bindings, button::from_egui, route::Route};
 use craft::keymap::{Active, Button, Click, Key, Lookup, Mods};
-use egui::{Context, Event, Pos2, RawInput};
+use egui::{Context, Event, Id, Pos2, RawInput};
 
 #[derive(Default)]
 pub(super) struct Routing {
     pressed: [Option<Route>; 3],
     pub active: Option<(Mouse, Click)>,
-    /// The commands of this frame's bound clicks, with the place of each click among the frame's events.
-    commands: Vec<(usize, &'static str)>,
+    /// The commands of this frame's bound clicks, with the place of each click among the frame's events and the view
+    /// it went down on.
+    commands: Vec<(usize, &'static str, Option<Id>)>,
 }
 
 impl Bindings {
     /// Maps this frame's mouse presses on a viewport to the gestures they are bound to, before the frame's pass reads
     /// them: a press keeps its gesture, delivered as that gesture's default button, through its release; a press bound
-    /// to a command becomes a pointer move at its place, and the command is queued ([`Self::take_clicked`]). `over_view`
-    /// says whether a point is on the 3D or 2D view; `blocked` that a modal dialog or a popup holds the input.
+    /// to a command becomes a pointer move at its place, and the command is queued with the view it went down on
+    /// ([`Self::take_clicked`]). `over_view` says whether a point is on the 3D or 2D view; `blocked` that a modal dialog
+    /// or a popup holds the input.
     pub(crate) fn route_buttons(&mut self, ctx: &Context, input: &mut RawInput, blocked: bool, over_view: impl Fn(Pos2) -> bool) {
         let platform = craft::keymap::egui::platform(ctx);
         let routing = &mut self.routing;
@@ -59,7 +61,9 @@ impl Bindings {
                             None
                         } else if let Some(id) = single.then(|| hit(click)).flatten().filter(|id| Mouse::of(id).is_none() && !paints) {
                             if let Some(binding) = bindings().iter().find(|binding| binding.id == id) {
-                                routing.commands.push((index, binding.id));
+                                // A click acts on the view it was pressed on, wherever the pointer is when the command runs
+                                let view = craft::ui::runtime::pointer::press_winner_at(ctx, *pos).map(|(view, _)| view);
+                                routing.commands.push((index, binding.id, view));
                             }
                             // A field editing text ends its edit before the command runs
                             if crate::framework::widget_has_keyboard(ctx) {
@@ -106,8 +110,9 @@ impl Bindings {
         }
     }
 
-    /// The commands of this frame's bound clicks, each with its click's place among the frame's events; taken once.
-    pub(crate) fn take_clicked(&mut self) -> Vec<(usize, &'static str)> {
+    /// The commands of this frame's bound clicks, each with its click's place among the frame's events and the view it
+    /// went down on; taken once.
+    pub(crate) fn take_clicked(&mut self) -> Vec<(usize, &'static str, Option<Id>)> {
         std::mem::take(&mut self.routing.commands)
     }
 }

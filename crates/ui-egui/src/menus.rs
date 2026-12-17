@@ -614,8 +614,17 @@ pub(crate) fn run_fired(app: &mut TextureCraftApp, ctx: &egui::Context, fired: V
 
     // A command bound to a mouse button on a view runs among the keys in the order of their input
     let time = ctx.input(|input| input.time);
-    let clicked =
-        app.bindings.take_clicked().into_iter().map(|(at, id)| (at, Fired::new(CommandRef::new(id), FireSource::Pointer, FirePhase::Press, time))).collect();
+    // A click's command carries the view it went down on as its target
+    let clicked = app
+        .bindings
+        .take_clicked()
+        .into_iter()
+        .map(|(at, id, view)| {
+            let mut fired = Fired::new(CommandRef::new(id), FireSource::Pointer, FirePhase::Press, time);
+            fired.target = view;
+            (at, fired)
+        })
+        .collect();
     let fired = crate::keymap::in_input_order(fired, clicked);
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -653,7 +662,37 @@ fn run_fired_command(app: &mut TextureCraftApp, ctx: &egui::Context, fired: &Fir
                 crate::windows::open_path(app, path);
             }
         }
+        "viewport.frame" => run_frame_shortcut(app, ctx, fired),
         id => run_shortcut(app, ctx, id),
+    }
+}
+
+/// Show Entire Mesh/Path from a key frames the view under the pointer, and from a click the view the click went down on;
+/// from outside both views, a menu row or the palette, it frames both.
+fn run_frame_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, fired: &Fired) {
+    let id = fired.command.id.as_str();
+    let view = match fired.source {
+        FireSource::Key => ctx.pointer_hover_pos().and_then(|at| craft::ui::runtime::pointer::press_winner_at(ctx, at)).map(|(view, _)| view),
+        FireSource::Pointer => fired.target,
+        _ => None,
+    };
+
+    // An earlier command of the batch may have changed the mode or the layout since these views were drawn
+    let uv_visible = app.ui.layout != ViewLayout::Only3D && (app.ui.mode == Mode::Painting || crate::viewport::bake_painting(app));
+    let target_uv = view.is_some() && view == app.uv_canvas;
+    let target_model = view.is_some() && view == app.scene_canvas;
+    if uv_visible && (target_uv || (target_model && app.ui.layout == ViewLayout::Only2D)) {
+        if enabled(app, id) {
+            app.ui.uv_view.frame_request = true;
+        }
+    } else {
+        // A frame of the 3D view alone keeps a 2D frame an earlier command asked for
+        let camera_only = target_uv || target_model;
+        let pending = app.ui.uv_view.frame_request;
+        run_shortcut(app, ctx, id);
+        if camera_only {
+            app.ui.uv_view.frame_request = pending;
+        }
     }
 }
 
