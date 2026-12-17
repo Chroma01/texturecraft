@@ -250,7 +250,7 @@ impl RoundGizmo {
 
     /// The command that slides the projector as its centre square does
     pub(crate) fn slid(&self, app: &TextureCraftApp, rect: Rect, from: Pos2, to: Pos2) -> Option<(&'static str, Value)> {
-        Some((self.command, self.params(app, rect, RoundGrab::Slide, from, to, false)?))
+        Some((self.command, self.params(app, rect, RoundGrab::Slide, from, to)?))
     }
 
     /// The `layer.fill.projection` params a drag of `grab` from `from` to `to` sets; only a size handle sets the scale, so a mirrored axis keeps its sign through a slide or turn
