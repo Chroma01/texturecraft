@@ -968,8 +968,10 @@ fn cut_short(h: &Harness<'_, TextureCraftApp>, full: &str) -> egui::Rect {
     texts
         .into_iter()
         .find(|(text, _)| {
-            let kept = text.trim_end_matches('…').trim_end();
-            kept.chars().count() >= 4 && full.starts_with(kept)
+            // Cut at the end ("Weathered pa…") or, as the framework's layer rows do, in the middle ("Weathered pa…ges")
+            let Some((head, tail)) = text.split_once('…') else { return false };
+            let (head, tail) = (head.trim_end(), tail.trim_start());
+            head.chars().count() >= 4 && full.starts_with(head) && full.ends_with(tail)
         })
         .map(|(_, rect)| rect)
         .unwrap_or_else(|| panic!("the row paints the start of {full}"))
