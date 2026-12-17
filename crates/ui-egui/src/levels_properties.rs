@@ -1,7 +1,7 @@
 //! Properties of a levels effect: its section named for what it remaps, the channel it remaps (content), the levels editor over the histogram, the histogram's view (colour channels), which also picks the curve edited (the combined one, or a colour component's), then Reset, Auto, Invert and Clamp for that curve and Reset all
 
-use craft::behavior::EditEvent;
 use craft::behavior::cursor::IconId;
+use craft::behavior::{EditEvent, PartKey};
 use craft::imaging::ui::adjust::{Levels as LevelValues, LevelsEditor, LevelsFields, LevelsOutputs};
 use craft::imaging::ui::histogram::QuarterGuides;
 use craft::ui::buttons::Button;
@@ -10,6 +10,7 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::sections::Section;
 use egui::Ui;
 use serde_json::json;
@@ -29,6 +30,9 @@ const LEVELS_STEP: f64 = 0.01;
 
 /// How many steps apart the input ends, and the output ends on their sides, stay
 const MIN_GAP_STEPS: f64 = 1.0;
+
+/// The part key of a segment of the framework's segmented control (`craft::ui::choice::Segmented`), at its entry's index
+const SEGMENT_PART: PartKey = PartKey::new("segment");
 
 /// A button of the action row under the editor
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +138,12 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             let shown = Segmented::new(tr("Histogram view").to_string(), Bind::given(display), &display_entries).show(ui);
             if let Some(view) = shown.events.value().copied().filter(|view| *view != display) {
                 picked_display = Some(view);
+
+                // The focus follows the pick to its segment, as a keyboard pick leaves it, out of a number field the
+                // pointer left: the strip's segments are its parts, one per entry in order
+                if let Some(at) = LevelsDisplay::ALL.iter().position(|shown| *shown == view) {
+                    focus::request(ui.ctx(), FocusTarget::Part(shown.response.id, SEGMENT_PART.at(at as u64)));
+                }
 
                 // An edit committed in this pass belongs to the curve it was made on; the pick shows from the next pass
                 if edit.is_none() {

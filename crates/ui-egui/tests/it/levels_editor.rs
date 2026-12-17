@@ -332,7 +332,11 @@ fn draft_red_gamma(harness: &mut Harness<'_, TextureCraftApp>, text: &str) {
     harness.run_steps(SETTLE_FRAMES);
     harness.key_press(egui::Key::Enter);
     harness.run_steps(SETTLE_FRAMES);
-    gamma_field(harness).unwrap().set_text_value_accesskit(text);
+    // Typed, not set: the framework's number field commits a screen reader's SetValue as a whole entry, and a draft is
+    // what the user leaves in the field while typing
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    gamma_field(harness).unwrap().type_text(text);
     harness.run_steps(SETTLE_FRAMES);
 
     let gamma = gamma_field(harness).unwrap();
