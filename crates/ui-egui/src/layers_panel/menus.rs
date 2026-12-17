@@ -469,8 +469,6 @@ pub(crate) fn apply(app: &mut TextureCraftApp, ctx: &Context, target: &MenuTarge
     }
 
     match base {
-        // Instantiate across texture sets asks which sets first; Copy to all texture sets runs at once
-        "layer.instantiateAll" if variant.is_empty() => crate::instance_targets::open(app, id),
         UI_SOLO => toggle_solo(app, id, false),
         UI_SOLO_MASK => {
             let ignoring = app.session.solo.filter(|solo| solo.layer == id).is_some_and(|solo| solo.ignore_mask);

@@ -237,9 +237,6 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         use crate::frame_gizmo::warp_toolbar::{GizmoMode, TransformTarget};
         return TransformTarget::of(app).is_some_and(|target| id != "ui.manipulator.surface" || target.supports(GizmoMode::PlaceOnSurface));
     }
-    if id == "layer.instantiateAll" && app.session.set_count() < 2 {
-        return false;
-    }
     if id == "ui.soloTextureSet" {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
     }
@@ -345,11 +342,6 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
     match id {
         "ui.recent.clear" => app.ui.recent.clear(),
         "ui.newProject" => crate::new_project_advanced::open(app),
-        "layer.instantiateAll" => {
-            if let Some(layer) = app.session.selected_layer() {
-                crate::instance_targets::open(app, layer);
-            }
-        }
         "ui.export" => app.ui.windows.export = true,
 
         // The mesh export options come first; their Export leads to the file choice

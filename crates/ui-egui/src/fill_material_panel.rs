@@ -125,12 +125,8 @@ fn material_rows(app: &mut TextureCraftApp, ui: &mut Ui, fill: &Fill, base: &Val
     if let Some(pick) = channel_pills(ui, tr("Channels"), &names, &enabled, None, None)
         && let Some(channel) = channels.get(pick.index)
     {
-        let active = enabled.get(pick.index).copied().unwrap_or(false);
-        if pick.solo && active && enabled.iter().filter(|&&on| on).count() == 1 && solo_in_owner(&app.session, base, on, *channel) {
-            app.run("layer.fill.enableAll", base.clone());
-        } else {
-            app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": pick.solo || !active, "solo": pick.solo})));
-        }
+        let enable = pick.solo || !enabled.get(pick.index).copied().unwrap_or(false);
+        app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": enable, "solo": pick.solo})));
     }
 
     let salt = fill_key(base);
@@ -182,17 +178,6 @@ fn material_rows(app: &mut TextureCraftApp, ui: &mut Ui, fill: &Fill, base: &Val
             }
         }
     }
-}
-
-/// A content effect edited through an instance can write channels missing from the displayed set.
-/// Only offer the return from solo when the same channel is alone in the effect's own set.
-fn solo_in_owner(session: &Session, base: &Value, on: &[Channel], channel: Channel) -> bool {
-    let Some(effect) = fill_key(base).1 else { return true };
-    let project = &session.doc.project;
-    let Some((owner, _)) = project.effect(LayerId(effect)) else { return false };
-    let Some((set, ..)) = project.locate(owner) else { return false };
-
-    project.texture_set(set).is_ok_and(|set| on.iter().copied().filter(|&ch| set.has_channel(ch)).eq([channel]))
 }
 
 /// Whether a linked material's settings can change here: a change cooks it again, which needs the MaterialCraft CLI the browser has not got (it shows them as they were cooked)
@@ -326,14 +311,8 @@ pub(crate) fn source_card(app: &mut TextureCraftApp, ui: &mut Ui, source: &Sourc
                 app.run("layer.fill.set", set(json!({"normalFormat": if directx { "directX" } else { "openGl" }})));
             }
         }
-        Source::Anchor { anchor, channel, .. } if !crate::dock::anchor_in_mask(app, *anchor) && app.session.doc.project.effect(*anchor).is_some() => {
-            if let Some(picked) = anchor_channel_row(app, ui, reader, *channel) {
-                if slot_of == SourceSlot::Grayscale {
-                    app.run("effect.set", with(base, json!({"anchorChannel": picked.id()})));
-                } else {
-                    app.run("layer.fill.set", set(json!({"anchor": anchor.0, "anchorChannel": picked.id()})));
-                }
-            }
+        Source::Anchor { anchor, channel, .. } if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, *anchor) => {
+            anchor_channel_row(app, ui, base, reader, *channel);
         }
         Source::Image { .. } | Source::ImageTiles { .. } | Source::Anchor { .. } => {}
     }
@@ -375,12 +354,14 @@ fn restored_pattern(pattern: &Procedural, [low, high]: [[f32; 3]; 2]) -> Value {
     })
 }
 
-/// A content anchor records several channels. A mask anchor has only one gray value
-fn anchor_channel_row(app: &TextureCraftApp, ui: &mut Ui, reader: LayerId, channel: Channel) -> Option<Channel> {
+/// The channel a mask fill reads from a content anchor point as gray (a mask anchor point reads its mask's one gray)
+fn anchor_channel_row(app: &mut TextureCraftApp, ui: &mut Ui, base: &Value, reader: LayerId, channel: Channel) {
     let project = &app.session.doc.project;
     let channels = project.locate(reader).and_then(|(set, _, _)| project.texture_set(set).ok()).map(|set| set.channel_list()).unwrap_or_default();
     let entries: Vec<Entry<Channel>> = channels.iter().map(|option| Entry::new(*option, tr(option.label()))).collect();
-    Select::new(tr("Channel"), Bind::given(channel), &entries).show(ui).events.committed().copied()
+    if let Some(picked) = Select::new(tr("Channel"), Bind::given(channel), &entries).show(ui).events.committed().copied() {
+        app.run("effect.set", with(base, json!({"anchorChannel": picked.id()})));
+    }
 }
 
 /// Runs the fill command `choice` asks for on the slot (Import opens the import dialog)

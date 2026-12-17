@@ -110,9 +110,6 @@ pub struct Windows {
     /// File › Export Mesh: the Mesh Export Options prompt before the file choice
     #[serde(skip)]
     pub mesh_export_options: Option<u64>,
-    /// Pending destinations for a layer instance, scoped to this project
-    #[serde(skip)]
-    pub instance_targets: Option<crate::instance_targets::InstanceTargets>,
     /// Edit > Settings: the page and the settings edited so far, applied by OK.
     #[serde(skip)]
     pub settings_draft: Option<crate::settings_window::SettingsDraft>,

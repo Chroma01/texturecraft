@@ -40,7 +40,6 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     }
     crate::export_window::show(app, ui);
     crate::mesh_export_options::show(app, ui);
-    crate::instance_targets::show(app, ui);
     #[cfg(target_arch = "wasm32")]
     export_mesh(app, ui);
     crate::pbr_import::poll(app);
