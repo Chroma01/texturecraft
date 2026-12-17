@@ -16,6 +16,9 @@ use crate::TextureCraftApp;
 use crate::i18n::{tr, trf};
 use crate::state::Mode;
 
+/// The narrowest 3D view of a split that keeps the bake bar; a narrower one leaves the bar to span both views.
+pub(crate) const BAKE_PROGRESS_WIDTH: f32 = 220.0;
+
 /// What the bar asks for in a pass.
 pub(crate) enum BarOutput {
     /// Bake the texture sets the next bake includes.

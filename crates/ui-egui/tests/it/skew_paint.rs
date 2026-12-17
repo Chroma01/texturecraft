@@ -37,9 +37,8 @@ fn the_bake_panel_has_the_bake_paint_brush_and_dragging_paints_the_map() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset Skew Correction");
     assert!(h.state().session.doc.bake_paint.is_empty() && !h.state().ui.bake_paint_brush.on);
 
-    // Off: bake mode shows only the 3D view, and a drag in it paints nothing
-    assert!(h.query_by_role_and_label(egui::accesskit::Role::Canvas, "2D view").is_none(), "the 2D view comes with the brush");
-    let (start, end) = stroke(&h, "3D view");
+    // Off: bake mode keeps the chosen 2D layout, and a drag in the view paints nothing
+    let (start, end) = stroke(&h, "2D view");
     h.drag_at(start);
     h.hover_at(end);
     h.drop_at(end);

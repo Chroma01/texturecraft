@@ -472,7 +472,7 @@ fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
 
     assert_eq!(h.state().session.doc.project.name, "Next");
     assert!(h.state().bake.is_none());
-    assert!(h.query_by_label("after-bake.png").is_some(), "the rest of the drop waits for the new project");
+    assert!(row(&h, "after-bake.png").is_some(), "the rest of the drop waits for the new project");
 }
 
 #[test]

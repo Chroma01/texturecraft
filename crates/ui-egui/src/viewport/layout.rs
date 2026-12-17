@@ -58,6 +58,7 @@ pub(crate) fn central(app: &mut TextureCraftApp, ui: &mut Ui, chrome_hidden: boo
         crate::toolbar::paint_bar(app, ui);
     }
 
+    app.bake_spans_views = false;
     // No project open: empty views with only their header
     if !app.session.project_open {
         if app.render.is_active() {
@@ -112,6 +113,9 @@ pub(crate) fn central(app: &mut TextureCraftApp, ui: &mut Ui, chrome_hidden: boo
     if layout == ViewLayout::Only2D {
         app.decal_drop = None;
     }
+    // Baking's bar stays in the 3D view of a split while that view can hold it, and spans both views otherwise
+    app.bake_spans_views =
+        mode == Mode::Baking && layout == ViewLayout::Split && full.width() * app.ui.split_ratio < crate::bake_mode::bake_bar::BAKE_PROGRESS_WIDTH;
     show_views(app, ui, layout, true, |app, ui, view, pane, divider_move| {
         match view {
             NavView::Scene => view_3d::show(app, ui, &mut sync),
@@ -123,6 +127,9 @@ pub(crate) fn central(app: &mut TextureCraftApp, ui: &mut Ui, chrome_hidden: boo
     });
 
     sync.finish(app);
+    if app.bake_spans_views {
+        in_room(ui, full, |ui| furniture::show_bake_lines(app, ui));
+    }
     // In Baking the notice is a member of the bake pane's furniture, above the bake bar (`furniture::bake_pane`)
     if mode != Mode::Baking
         && let Some(notice) = crate::shader_compile_notice::placed(app)

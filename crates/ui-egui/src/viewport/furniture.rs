@@ -148,6 +148,16 @@ impl ViewFurniture {
         out: &mut [Rect],
     ) -> f32 {
         let children: Vec<usize> = (0..sizes.len().min(self.slots.len())).filter(|&member| self.slots[member].edge == edge).collect();
+        // A member wider than the view (a notice with a long set name) is measured again at the view's width, where its text wraps
+        let mut sizes = sizes.to_vec();
+        for &member in &children {
+            if sizes[member].x > inner.width()
+                && let Some(fitted) = fit(member, vec2(inner.width(), remaining))
+            {
+                sizes[member] = vec2(fitted.x.min(inner.width()), fitted.y);
+            }
+        }
+        let sizes = sizes.as_slice();
         let mut lines: Vec<u8> = children.iter().map(|&member| self.slots[member].line).collect();
         lines.sort_unstable();
         lines.dedup();
@@ -305,9 +315,48 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, view: NavView, canvas
     }
 }
 
-/// Whether `view` holds Baking's bar and the lines above it: the 3D view, or the 2D view when the layout shows it alone
+/// Whether `view` holds Baking's bar and the lines above it: the 3D view, or the 2D view when the layout shows it alone.
+/// When the 3D view of a split is too narrow for the bar, neither does: [`show_bake_lines`] puts them over both views.
 fn bake_pane(app: &TextureCraftApp, view: NavView) -> bool {
-    app.ui.mode == Mode::Baking && (view == NavView::Scene || app.ui.layout == ViewLayout::Only2D)
+    app.ui.mode == Mode::Baking && !app.bake_spans_views && (view == NavView::Scene || app.ui.layout == ViewLayout::Only2D)
+}
+
+/// Adds Baking's bar and, above it, the compiling shaders notice, the line on the last bake's failed maps, then the
+/// warnings for the next bake.
+fn add_bake_lines<'c>(
+    members: &mut Members<'c>,
+    app: &'c TextureCraftApp,
+    bake_bar: &'c mut Option<bake_bar::BarOutput>,
+    failed_maps: &'c mut Option<craft::ui::notices::NoticeOutput>,
+) {
+    use SlotAlign::Centre;
+    use SlotEdge::Bottom;
+
+    members.add(bake_bar::bar(app, bake_bar), Slot::new(Bottom, Centre, 0));
+    members.add(bake_bar::status(app), Slot::new(Bottom, Centre, 1));
+    members.add(crate::shader_compile_notice::placed(app), Slot::new(Bottom, Centre, 2));
+    members.add(failed_maps_line::failed_maps_line(app, failed_maps), Slot::new(Bottom, Centre, 3));
+    members.add(bake_checks::warnings_line(app), Slot::new(Bottom, Centre, 4));
+}
+
+/// Shows Baking's bar and the lines above it at the bottom of the room `ui` has left (both views), for a pass whose
+/// 3D view is too narrow to hold them (`bake_spans_views`), and applies the bar's press and the line's link.
+pub(crate) fn show_bake_lines(app: &mut TextureCraftApp, ui: &mut Ui) {
+    let mut bar_output = None;
+    let mut failed_output = None;
+    {
+        let mut members = Members { placed: Vec::new(), slots: Vec::new() };
+        add_bake_lines(&mut members, app, &mut bar_output, &mut failed_output);
+        let Members { mut placed, slots } = members;
+        let furniture = ViewFurniture::new(slots).spaced(ui);
+        arrange(ui, &furniture, &mut placed);
+    }
+    if let Some(output) = bar_output {
+        output.apply(app);
+    }
+    if let Some(output) = failed_output {
+        failed_maps_line::apply(app, &output);
+    }
 }
 
 /// Builds the view's members over a shared borrow of the app and shows them; each member with an output fills its own field of `outs`.
@@ -341,11 +390,7 @@ fn arrange_members(app: &TextureCraftApp, ui: &mut Ui, view: NavView, canvas: Op
     // Baking's bar sits under one view only (the 3D one in a split). Above the bar: the compiling shaders notice, the
     // line on the last bake's failed maps, then the warnings for the next bake
     if bake_pane(app, view) {
-        members.add(bake_bar::bar(app, bake_bar), Slot::new(Bottom, Centre, 0));
-        members.add(bake_bar::status(app), Slot::new(Bottom, Centre, 1));
-        members.add(crate::shader_compile_notice::placed(app), Slot::new(Bottom, Centre, 2));
-        members.add(failed_maps_line::failed_maps_line(app, failed_maps), Slot::new(Bottom, Centre, 3));
-        members.add(bake_checks::warnings_line(app), Slot::new(Bottom, Centre, 4));
+        add_bake_lines(&mut members, app, bake_bar, failed_maps);
     }
     if let Some(gizmo) = gizmo {
         members.add(Some(Placed::new("axis gizmo", gizmo)), Slot::new(Bottom, if scene { Start } else { End }, 0));

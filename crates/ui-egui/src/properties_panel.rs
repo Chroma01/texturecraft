@@ -80,7 +80,7 @@ pub(crate) fn properties(app: &mut TextureCraftApp, ui: &mut Ui, past_end: PastE
         .past_end(past_end)
         .strip(|ui, cx| {
             if !sections.is_empty() {
-                jumped.set(JumpTabs::new(&sections).show(ui, cx).jumped);
+                jumped.set(JumpTabs::new(&sections).show_in_strip(ui, cx).jumped);
             }
             if page == Some(TabbedPage::Tool) {
                 let Ok(app) = app.try_borrow() else {

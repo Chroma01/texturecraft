@@ -320,6 +320,7 @@ fn quitting_with_an_automatic_rebake_result_waiting_does_not_ask_to_save_it() {
     let running = h.state().bake.as_ref().and_then(|job| job.current.as_ref()).expect("the bake worker started");
     let result = running.maps.recv().expect("the worker produced a map");
     assert!(h.state().bake_jobs.finish(std::time::Duration::from_secs(600)), "the worker completed");
+    drop(h.state().bake_jobs.try_recv().expect("the worker filed its result").result.unwrap());
 
     let map_buffer = std::sync::Arc::downgrade(&result.data);
     let running = h.state_mut().bake.as_mut().and_then(|job| job.current.as_mut()).unwrap();

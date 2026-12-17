@@ -4807,7 +4807,7 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_failed_released_stroke_announces_its_error() {
-        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        use egui_kittest::kittest::NodeT as _;
 
         let Some(gpu) = Headless::for_required_tests() else { return };
         let session = Session::new_project("Readback failure", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
@@ -4822,14 +4822,23 @@ pub(crate) mod tests {
         app.paint_release = release;
 
         worker.send(Err("test readback failure".into())).unwrap();
-        harness.run_steps(2);
+        // The window's status node says a posted notice once and keeps the text only a moment: listen frame by frame
+        let mut heard: Vec<String> = Vec::new();
+        for _ in 0..10 {
+            harness.step();
+            heard.extend(harness.root().children_recursive().filter_map(|node| {
+                let live = node.accesskit_node().live();
+                (live != egui::accesskit::Live::Off).then(|| node.accesskit_node().label().map(|label| label.replace('\u{200b}', ""))).flatten()
+            }));
+        }
 
         assert!(!harness.state().session.stroke_active());
         let shown = harness.state().notices.shown();
         let toast =
             shown.iter().find(|notice| notice.error && notice.text.contains("test readback failure")).expect("the failure is posted as an error notice");
-        let announced = harness.query_all_by_label_contains(&toast.text).any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite);
-        assert!(announced, "the failed stroke's error shows as a toast in a polite live region");
+        // The framework's notice center announces an error notice assertively, through the window's status node
+        let announced = heard.iter().any(|said| said.contains(&toast.text));
+        assert!(announced, "the failed stroke's error is announced in a live region away from focus");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

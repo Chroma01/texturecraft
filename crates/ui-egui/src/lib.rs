@@ -443,6 +443,8 @@ pub struct TextureCraftApp {
     pub(crate) gpu_memory: (Vec<String>, Option<String>),
     /// The viewport's notice while composite pipelines compile (`ui.inspect`'s `shaderCompile`)
     pub(crate) shader_compile: Option<shader_compile_notice::ShaderCompileNotice>,
+    /// Whether Baking's bar and the lines above it span both views this pass: the 3D view of the split is too narrow for them
+    pub(crate) bake_spans_views: bool,
     pub bake: Option<BakeJob>,
     /// What the bake running now has done so far, for the summary when it ends
     pub bake_report: bake_report::BakeReport,
@@ -730,6 +732,7 @@ impl TextureCraftApp {
             link_jobs,
             gpu_memory: (Vec::new(), None),
             shader_compile: None,
+            bake_spans_views: false,
             bake: None,
             bake_report: Default::default(),
             auto_rebake: Default::default(),

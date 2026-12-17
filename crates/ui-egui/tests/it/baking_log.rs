@@ -359,7 +359,15 @@ fn the_failed_maps_line_counts_nonadjacent_sets_once() {
 
     harness.get_by_role_and_label(Role::Link, "Open the Baking Log").click();
     harness.run_steps(3);
-    let name = &harness.state().session.doc.project.texture_sets[0].name;
+    let name = harness.state().session.doc.project.texture_sets[0].name.clone();
     let action = format!("Open the {name} ID settings");
-    assert_eq!(harness.query_all_by_label(&action).count(), 2, "both failed rows expose their settings button");
+    // The port's arrow shows (and is exposed) on its hovered row, so each of set 0's two failed rows is hovered in turn
+    let rows: Vec<egui::Rect> = harness.query_all_by_role_and_label(Role::ListItem, &format!("{name} ID")).map(|row| row.rect()).collect();
+    assert_eq!(rows.len(), 2, "set 0's ID is listed once per request");
+    for row in rows {
+        harness.hover_at(row.center());
+        harness.run_steps(2);
+        let arrows = harness.query_all_by_label(&action).filter(|arrow| row.contains(arrow.rect().center())).count();
+        assert_eq!(arrows, 1, "both failed rows expose their settings button");
+    }
 }

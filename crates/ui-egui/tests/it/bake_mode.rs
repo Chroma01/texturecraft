@@ -757,7 +757,7 @@ fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
     harness.run_steps(3);
 
     for label in ["Max Frontal Distance", "Max Rear Distance"] {
-        harness.get_by_label(label).scroll_to_me();
+        harness.get_by_role_and_label(Role::SpinButton, label).scroll_to_me();
         harness.run_steps(3);
         type_slider_value(&mut harness, label, "5");
     }

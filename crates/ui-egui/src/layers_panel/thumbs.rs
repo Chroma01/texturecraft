@@ -35,7 +35,7 @@ impl<'a> LayerPictures<'a> {
         match key.kind {
             LayerThumbKind::Pixels | LayerThumbKind::FrameContent => Some(ThumbTarget::Content { layer, channel }),
             LayerThumbKind::Mask | LayerThumbKind::VectorMask | LayerThumbKind::SmartFilterMask => Some(ThumbTarget::Mask { layer }),
-            LayerThumbKind::SubRow { group, index } => {
+            LayerThumbKind::SubRow { group, index, .. } => {
                 let effect = effect_rows(&self.app.session.doc.project, layer, group).nth(index)?;
                 Some(ThumbTarget::Stage { effect: effect.id, channel })
             }

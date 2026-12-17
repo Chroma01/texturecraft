@@ -303,8 +303,8 @@ mod tests {
         request_close(&mut h);
         assert!(h.state().close_waiting_for_save());
 
-        // The action buttons are disabled while the writer is active
-        h.get_by_label("Close window").click();
+        // The action buttons are disabled while the writer is active; Escape answers as the dialog's close action does
+        h.key_press(egui::Key::Escape);
         h.run_steps(2);
         poll_rebake_until_settled(&mut h);
 

@@ -984,7 +984,8 @@ fn shows_in_full_on_hover(h: &mut Harness<'_, TextureCraftApp>, at: egui::Pos2, 
     painted_texts(h).iter().any(|(text, _)| text.contains(full))
 }
 
-const LONG_NAME: &str = "Weathered painted steel plate with scratched edges";
+// Long enough to be cut short in the narrow panel with any interface face (the craft-fonts faces or egui's own)
+const LONG_NAME: &str = "Weathered painted steel plate with scratched edges, chipped rivets and long rust streaks along every seam";
 
 #[test]
 fn a_layer_name_cut_short_shows_in_full_on_hover() {
