@@ -761,7 +761,7 @@ fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
         harness.run_steps(3);
         type_slider_value(&mut harness, label, "5");
     }
-    assert!(harness.state().toasts.iter().all(|toast| !toast.error), "no set refuses the distance");
+    assert!(crate::notices(&harness).iter().all(|(_, error)| !*error), "no set refuses the distance");
     let cage = &harness.state().session.doc.project.texture_sets[0].bake.cage;
     assert_eq!((cage.max_frontal, cage.max_rear), (5.0, 5.0), "both distances reach 5 scene units on a 180-unit mesh");
 

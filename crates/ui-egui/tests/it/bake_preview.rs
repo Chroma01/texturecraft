@@ -96,7 +96,6 @@ fn active_bake_controls_accept_pointer_input_when_the_3d_pane_is_a_sliver() {
 
     let mut harness = harness();
     let (_map_sender, maps) = mpsc::channel();
-    let (_result_sender, receiver) = mpsc::channel();
     let app = harness.state_mut();
     app.ui.layout = ViewLayout::Split;
     app.ui.split_ratio = 0.02;
@@ -105,7 +104,6 @@ fn active_bake_controls_accept_pointer_input_when_the_3d_pane_is_a_sliver() {
     job.current = Some(RunningBake {
         set_index: job.queue.remove(0),
         progress: Default::default(),
-        receiver,
         maps,
         maps_done: Default::default(),
         maps_total: MAPS.len(),
