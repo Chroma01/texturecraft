@@ -1955,10 +1955,13 @@ impl eframe::App for TextureCraftApp {
             .show_with_files(ui, |ui, files| {
                 craft::ui::shell::AppShell::new(craft::ui::runtime::env::WindowKey::main())
                     .window_title(os_window::name())
-                    .title_bar(|_| None, |ui, _cx, app: &mut TextureCraftApp| {
-                        // While a project loads, the document and its controls wait; the status bar keeps Cancel live
-                        ui.add_enabled_ui(!app.project_loading(), |ui| titlebar::show(app, ui));
-                    })
+                    .title_bar(
+                        |_| None,
+                        |ui, _cx, app: &mut TextureCraftApp| {
+                            // While a project loads, the document and its controls wait; the status bar keeps Cancel live
+                            ui.add_enabled_ui(!app.project_loading(), |ui| titlebar::show(app, ui));
+                        },
+                    )
                     .top(
                         craft::ui::shell::Slot::new("banner").visible(banner_shown),
                         |_| None,
