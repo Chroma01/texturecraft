@@ -166,6 +166,45 @@ fn the_log_tabs_show_one_channel_each() {
 }
 
 #[test]
+fn shader_buttons_undo_and_redo_a_whole_slider_drag() {
+    let mut harness = app();
+    // A project template can supply a finite scatter color beyond the slider range
+    let scatter = [2.0, 0.5, 0.5];
+    harness.state_mut().session.doc.project.display.scatter_color = scatter;
+    click_rail(&mut harness, "Shader Settings");
+    harness.get_by_role_and_label(Role::Slider, "Index of refraction").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
+    let original = harness.state().session.doc.project.display.ior;
+    let slider = harness.get_by_role_and_label(Role::Slider, "Index of refraction").rect();
+    let track = |fraction: f32| egui::pos2(slider.left() + slider.width() * fraction, slider.center().y);
+
+    harness.drag_at(track(0.05));
+    harness.run_steps(2);
+    for fraction in [0.3, 0.6, 0.9] {
+        harness.hover_at(track(fraction));
+        harness.run_steps(2);
+    }
+    harness.drop_at(track(0.9));
+    harness.run_steps(SETTLE_FRAMES);
+    let dragged = harness.state().session.doc.project.display.ior;
+    assert_ne!(dragged, original, "drag along {slider:?}");
+    assert_eq!(harness.state().session.doc.project.display.scatter_color, scatter, "an IOR edit preserves the template's scatter color");
+
+    let undo = harness.get_by_role_and_label(Role::Button, "Undo");
+    assert!(!undo.accesskit_node().is_disabled());
+    undo.focus();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(SETTLE_FRAMES);
+
+    assert_eq!(harness.state().session.doc.project.display.ior, original);
+    assert!(harness.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    harness.get_by_role_and_label(Role::Button, "Redo").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert_eq!(harness.state().session.doc.project.display.ior, dragged);
+}
+
+#[test]
 fn a_shader_edit_marks_the_project_modified() {
     let mut harness = app();
     harness.state_mut().session.modified = false;

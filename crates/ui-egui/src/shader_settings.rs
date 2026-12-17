@@ -104,7 +104,7 @@ struct SliderLook<'a> {
     hint: Option<&'a str>,
 }
 
-/// A slider over a display setting: every committed value goes to `display.set` under `key`
+/// A slider over a display setting: every applied value goes to `display.set` under `key`, one shader undo step per gesture
 fn display_slider(app: &mut TextureCraftApp, ui: &mut Ui, key: &str, value: f32, look: SliderLook<'_>) {
     let SliderLook { label, range, decimals, hint } = look;
     let range = f64::from(*range.start())..=f64::from(*range.end());
@@ -114,9 +114,8 @@ fn display_slider(app: &mut TextureCraftApp, ui: &mut Ui, key: &str, value: f32,
     }
     let shown = field.show(ui);
     let events: Vec<_> = shown.edit.events.iter().cloned().collect();
-    // `display.set` takes no merge flag
-    for (value, _merge) in crate::edit_merge::merged(ui.ctx(), &events) {
-        app.run("display.set", json!({ key: value }));
+    for (value, merge) in crate::edit_merge::merged(ui.ctx(), &events) {
+        app.run("display.set", json!({ key: value, "merge": merge }));
     }
 }
 
@@ -131,10 +130,13 @@ fn display_checkbox(app: &mut TextureCraftApp, ui: &mut Ui, key: &str, label: &s
 
 /// Undo and Redo of the shader's settings, the shader picker and the instance name
 fn header(app: &mut TextureCraftApp, ui: &mut Ui) {
-    // Undo and Redo share the row's width in equal halves
+    // Undo and Redo share the row's width in equal halves; they step through the shader's own history
     let _ = Row::new().fill_width().show(ui, |ui, _| {
-        for label in ["Undo", "Redo"] {
-            let _ = Button::new(tr(label)).fill_weight(1.0).enabled(false).tooltip(unavailable()).show(ui);
+        for (command, label) in [("shader.undo", tr("Undo")), ("shader.redo", tr("Redo"))] {
+            let enabled = crate::menus::enabled(app, command);
+            if Button::new(label).fill_weight(1.0).enabled(enabled).show(ui).clicked() {
+                app.run(command, json!({}));
+            }
         }
     });
 
@@ -202,7 +204,7 @@ fn shader_parameters(app: &mut TextureCraftApp, ui: &mut Ui) {
 
         let description = tr("Color of the light that travels under the surface (each channel goes as far as its value)");
         if let Some(edit) = color_bar(app, ui, tr("Scatter color"), Some(description), display.scatter_color, ColorPopoverKind::Hanging) {
-            app.run("display.set", json!({"scatterColor": edit.color}));
+            app.run("display.set", json!({"scatterColor": edit.color, "merge": edit.merge}));
         }
     });
 }
