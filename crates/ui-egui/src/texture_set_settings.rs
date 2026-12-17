@@ -16,7 +16,6 @@ use craft::ui::menu::Menu;
 use craft::ui::patterns::presets::PickerField;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, FacePaint, PaintShape};
-use craft::ui::runtime::memory::with_session;
 use craft::ui::sections::{DropAction, Panel, Section};
 use craft::ui::style::{DataChannel, DataColor};
 use craft::ui::text::TextField;
@@ -50,8 +49,6 @@ enum Edit {
     Channels,
     /// A menu command by id
     Invoke(&'static str),
-    /// Add the layers that blend two shelf materials; once they are added the blend's controls under the memory id close
-    Blend(egui::Id, [&'static str; 2]),
 }
 
 /// What a mesh map slot's picker lists: the Import tile, an image of the project, or the baked map itself, which no
@@ -75,7 +72,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
         Panel::new(tr("Texture Set Settings"))
             .id_salt(("texture_set_settings", ts))
             .show(ui, |ui, _| {
-                let mut edits = Section::new(tr("General Properties")).show(ui, |ui, _| general(ui, app, ts, &set, tile, &sizes)).inner.unwrap_or_default();
+                let mut edits = Section::new(tr("General Properties")).show(ui, |ui, _| general(ui, ts, &set, tile, &sizes)).inner.unwrap_or_default();
                 edits.extend(Section::new(tr("Channels")).show(ui, |ui, _| channels(ui, app, ts, &set)).inner.unwrap_or_default());
                 edits.extend(Section::new(tr("Mesh Maps")).show(ui, |ui, _| mesh_maps(ui, app, ts, &set)).inner.unwrap_or_default());
                 edits
@@ -91,17 +88,12 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
             Edit::Resize(width, height) => app.start_resize_to(ts, width, height),
             Edit::Channels => crate::channel_manager::open(app, &ctx, ts),
             Edit::Invoke(command) => crate::menus::invoke(app, &ctx, command),
-            Edit::Blend(memory, [base, overlay]) => {
-                if app.run("material.blend", json!({"base": base, "overlay": overlay})).is_some() {
-                    with_session(&ctx, memory, |kept: &mut BlendPair| kept.0 = None);
-                }
-            }
         }
     }
 }
 
 /// Name, description, size (of the UV tile picked in the list, else of the set), UV tiles and shader
-fn general(ui: &mut Ui, app: &TextureCraftApp, ts: usize, set: &TextureSet, tile: Option<u32>, sizes: &[Entry<u32>]) -> Vec<Edit> {
+fn general(ui: &mut Ui, ts: usize, set: &TextureSet, tile: Option<u32>, sizes: &[Entry<u32>]) -> Vec<Edit> {
     let mut edits = Vec::new();
     Field::new(tr("Name")).value(set.name.clone()).show(ui, |ui, _| {
         Text::new(set.name.clone()).show(ui);
@@ -137,45 +129,6 @@ fn general(ui: &mut Ui, app: &TextureCraftApp, ts: usize, set: &TextureSet, tile
     // The project has one shader: the list holds it
     let shaders = [Entry::new(0_u8, tr(INSTANCE_NAME))];
     let _ = select_row(ui, tr("Shader Instance"), 0, &shaders);
-    edits.extend(blend_materials(ui, app, ts, set));
-    edits
-}
-
-/// The two ordinary shelf fills a material blend starts from, held while the blend's controls are open
-#[derive(Clone, Default)]
-struct BlendPair(Option<[&'static str; 2]>);
-
-/// Choose two ordinary shelf fills for the active set and start painting their shared blend
-fn blend_materials(ui: &mut Ui, app: &TextureCraftApp, ts: usize, set: &TextureSet) -> Vec<Edit> {
-    let ctx = ui.ctx().clone();
-    let memory = ui.make_persistent_id(("material_blend", app.session.log_id, ts));
-    let mut pair = with_session(&ctx, memory, |kept: &mut BlendPair| kept.0);
-    let open = ToggleButton::new(tr("Blend two materials"), Bind::given(pair.is_some())).icon(IconId::new("layers")).show(ui);
-    if let Some(on) = open.value().copied() {
-        pair = on.then_some(["steel", "copper"]);
-    }
-    let Some(mut pair) = pair else {
-        with_session(&ctx, memory, |kept: &mut BlendPair| kept.0 = None);
-        return Vec::new();
-    };
-
-    let tabs = crate::fill_material_panel::material_tabs();
-    for (i, label) in [tr("Base material"), tr("Overlay material")].into_iter().enumerate() {
-        let picker = resource_picker::show(ui, label, Bind::given(Some(pair[i])), &tabs, &app.thumbs, |picker| picker.field(PickerField::Card).detail(label));
-        if let Some(picked) = picker.picked {
-            pair[i] = picked;
-        }
-    }
-
-    Text::new(tr("Paint white on the overlay mask to reveal it. Export the Blending mask channel with Separate maps.")).show(ui);
-    if set.has_channel(Channel::BlendingMask) {
-        Text::new(tr("The new layers will cover the current Blending mask output.")).show(ui);
-    }
-    with_session(&ctx, memory, |kept: &mut BlendPair| kept.0 = Some(pair));
-    let mut edits = Vec::new();
-    if Button::new(tr("Add material layers")).icon(IconId::new("plus")).show(ui).clicked() {
-        edits.push(Edit::Blend(memory, pair));
-    }
     edits
 }
 

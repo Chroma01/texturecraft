@@ -13,10 +13,9 @@ use texturecraft_engine::geom::glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 use texturecraft_engine::layer_cmds::signed_scale;
 
 use crate::TextureCraftApp;
-use crate::frame_gizmo::warp_toolbar::{GizmoMode, GizmoSpace, TransformTarget, WarpToolbarSettings};
 use crate::frame_gizmo::{
     ARROW, ARROW_RANK, DOT_RANK, EDGE_ON_FACING, GRAB, MIN_HANDLE_REACH, MIN_SCREEN_SPAN, RING_RANK, TURN_RING, arrow_shape, axis_colors, center_square,
-    dashed_outline, handle_dot, is_lit, move_handles, paint_ring, ring_open, snaps, to_step,
+    dashed_outline, handle_dot, is_lit, move_handles, paint_ring, ring_open,
 };
 use crate::move_on_model::MoveOnModel;
 use crate::projection_gizmo::Gizmo;
@@ -37,7 +36,6 @@ pub(crate) struct RoundGizmo {
     pub(crate) target: MoveOnModel,
     command: &'static str,
     shape: Shape,
-    tools: WarpToolbarSettings,
     /// Mesh centre and radius: the projector reads positions around it in radii
     mesh_center: Vec3,
     radius: f32,
@@ -103,7 +101,6 @@ impl RoundGizmo {
             target,
             command,
             shape,
-            tools: app.ui.projection_toolbar,
             mesh_center,
             radius,
             turn,
@@ -145,17 +142,16 @@ impl RoundGizmo {
     /// The arrows along the projector's turned directions and the rings that turn round them, each ring seen too near edge on left out (empty: neither drawn nor grabbed)
     fn move_and_turn_handles(&mut self, app: &TextureCraftApp, rect: Rect, origin: Vec3) -> Option<()> {
         let center = self.center;
-        let directions = self.handle_axes();
-        let scale = self.tools.gizmo_scale();
+        let directions = self.directions();
         let reach = self.radius * STEP_PROBE_RADII;
         self.steps = directions.map(|direction| Some((project(app, rect, origin + direction * reach)? - center) / reach));
-        self.arrows = self.steps.map(|step| step.filter(|step| step.length() * reach > MIN_SCREEN_SPAN).map(|step| center + step.normalized() * ARROW * scale));
+        self.arrows = self.steps.map(|step| step.filter(|step| step.length() * reach > MIN_SCREEN_SPAN).map(|step| center + step.normalized() * ARROW));
 
         let right = app.session.camera.forward().cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
         let pixels = (project(app, rect, origin + right * reach)? - center).length() / reach;
-        let ring = TURN_RING * scale / pixels.max(f32::MIN_POSITIVE);
+        let ring = TURN_RING / pixels.max(f32::MIN_POSITIVE);
         self.rings = directions.map(|direction| {
-            if !ring_open(app, rect, center, direction, TURN_RING * scale) {
+            if !ring_open(app, rect, center, direction, TURN_RING) {
                 return Vec::new();
             }
 
@@ -252,60 +248,32 @@ impl RoundGizmo {
         Vec3::AXES.map(|axis| self.turn * axis)
     }
 
-    /// Scaling follows the projector even when movement and rotation use the world axes
-    fn handle_axes(&self) -> [Vec3; 3] {
-        if self.tools.space == GizmoSpace::World { Vec3::AXES } else { self.directions() }
-    }
-
-    fn mode(&self) -> GizmoMode {
-        TransformTarget::Volume.mode(self.tools.mode)
-    }
-
     /// The command that slides the projector as its centre square does
     pub(crate) fn slid(&self, app: &TextureCraftApp, rect: Rect, from: Pos2, to: Pos2) -> Option<(&'static str, Value)> {
         Some((self.command, self.params(app, rect, RoundGrab::Slide, from, to, false)?))
     }
 
     /// The `layer.fill.projection` params a drag of `grab` from `from` to `to` sets; only a size handle sets the scale, so a mirrored axis keeps its sign through a slide or turn
-    fn params(&self, app: &TextureCraftApp, rect: Rect, grab: RoundGrab, from: Pos2, to: Pos2, snapping: bool) -> Option<Value> {
+    fn params(&self, app: &TextureCraftApp, rect: Rect, grab: RoundGrab, from: Pos2, to: Pos2) -> Option<Value> {
         let origin = self.world(self.local);
-        let grid = if snapping { self.tools.grid_step() } else { 0.0 };
         let (turn, stretch, center) = match grab {
             RoundGrab::Slide => {
                 let forward = app.session.camera.forward();
                 let moved = on_view_plane(app, rect, origin, forward, to)? - on_view_plane(app, rect, origin, forward, from)?;
-                let moved = if snapping {
-                    let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
-                    let up = right.cross(forward);
-                    right * to_step(moved.dot(right), grid) + up * to_step(moved.dot(up), grid)
-                } else {
-                    moved
-                };
                 (self.turn, self.stretch, origin + moved)
             }
             RoundGrab::Axis(axis) => {
                 let step = (*self.steps.get(axis)?)?;
                 let distance = (to - from).dot(step) / step.length_sq().max(f32::MIN_POSITIVE);
-                (self.turn, self.stretch, origin + self.handle_axes()[axis] * to_step(distance, grid))
+                (self.turn, self.stretch, origin + self.directions()[axis] * distance)
             }
             RoundGrab::Ring(axis) => {
                 let angle = (to - self.center).angle() - (from - self.center).angle();
 
                 // Seen from the side its direction points to, a turn runs the other way round on screen
-                let direction = self.handle_axes()[axis];
-                let facing = direction.dot(app.session.camera.forward());
+                let facing = self.directions()[axis].dot(app.session.camera.forward());
                 let angle = if facing < 0.0 { -angle } else { angle };
-                let angle = if snapping {
-                    let sweep = angle.sin().atan2(angle.cos()).to_degrees();
-                    to_step(sweep, self.tools.angle_step()).to_radians()
-                } else {
-                    angle
-                };
-                let turn = if self.tools.space == GizmoSpace::World {
-                    Mat3::from_axis_angle(direction, angle) * self.turn
-                } else {
-                    self.turn * Mat3::from_axis_angle(Vec3::AXES[axis], angle)
-                };
+                let turn = self.turn * Mat3::from_axis_angle(Vec3::AXES[axis], angle);
                 (turn, self.stretch, origin)
             }
             RoundGrab::Size(axes) => {
@@ -350,38 +318,28 @@ impl Gizmo for RoundGizmo {
         RoundGizmo::shown(app, space.view.rect)
     }
 
-    /// The handles the tool bar's mode offers: the centre square and the arrows, the size handles, or the rings that are not
-    /// seen edge on (where rings cross, the one whose centre is nearer); none in Place on surface, which a projector lacks
+    /// The centre square, the arrows, the size handles and the rings that are not seen edge on; where rings cross, the one whose centre is nearer
     fn handles(&self) -> Vec<(RoundGrab, HitShape, HitPriority)> {
-        match self.mode() {
-            GizmoMode::Move => {
-                let mut handles = vec![(RoundGrab::Slide, center_square(self.center), DOT_RANK)];
-                handles.extend((0..3).filter_map(|axis| Some((RoundGrab::Axis(axis), arrow_shape(self.center, self.arrows[axis]?), ARROW_RANK))));
-                handles
-            }
-            GizmoMode::Scale => self.sizes.iter().map(|size| (RoundGrab::Size(size.axes), size.hit_shape(), DOT_RANK)).collect(),
-            GizmoMode::Rotate => self
-                .rings
+        let mut handles = vec![(RoundGrab::Slide, center_square(self.center), DOT_RANK)];
+        handles.extend((0..3).filter_map(|axis| Some((RoundGrab::Axis(axis), arrow_shape(self.center, self.arrows[axis]?), ARROW_RANK))));
+        handles.extend(self.sizes.iter().map(|size| (RoundGrab::Size(size.axes), size.hit_shape(), DOT_RANK)));
+        handles.extend(
+            self.rings
                 .iter()
                 .enumerate()
                 .filter(|(_, ring)| !ring.is_empty())
-                .map(|(axis, ring)| (RoundGrab::Ring(axis), HitShape::polyline_within(ring.clone(), false, GRAB), RING_RANK))
-                .collect(),
-            GizmoMode::PlaceOnSurface => Vec::new(),
-        }
+                .map(|(axis, ring)| (RoundGrab::Ring(axis), HitShape::polyline_within(ring.clone(), false, GRAB), RING_RANK)),
+        );
+        handles
     }
 
     fn same_projection(&self, other: &RoundGizmo) -> bool {
-        self.target == other.target
-            && self.command == other.command
-            && self.shape == other.shape
-            && self.mode() == other.mode()
-            && self.tools.space == other.tools.space
+        self.target == other.target && self.command == other.command && self.shape == other.shape
     }
 
-    /// The command and params a drag of `grab` from `from` to `to` runs; with Ctrl (Cmd) held its moves and turns jump by the tool bar's grid and angle steps
-    fn edit(&self, app: &TextureCraftApp, space: &CanvasSpace, grab: RoundGrab, from: Pos2, to: Pos2, mods: Mods) -> Option<(&'static str, Value)> {
-        Some((self.command, self.params(app, space.view.rect, grab, from, to, snaps(mods))?))
+    /// The command and params a drag of `grab` from `from` to `to` runs; a projector has no snapping, so `mods` change nothing
+    fn edit(&self, app: &TextureCraftApp, space: &CanvasSpace, grab: RoundGrab, from: Pos2, to: Pos2, _mods: Mods) -> Option<(&'static str, Value)> {
+        Some((self.command, self.params(app, space.view.rect, grab, from, to)?))
     }
 
     /// The projector as the drag found it: its own centre, turn and scale
@@ -399,32 +357,23 @@ impl Gizmo for RoundGizmo {
         }
     }
 
-    /// The dashed shape, then the handles of the tool bar's mode: the rings, the size handles, or the centre square with its
-    /// arrows; `state_of` is each handle's own state from the pointer over it or dragging it
+    /// The dashed shape, the rings, the size handles, then the centre square with its arrows; `state_of` is each handle's own state from the pointer over it or dragging it
     fn paint(&self, draw: &Draw<'_>, style: &StyleCx<'_>, state_of: impl Fn(RoundGrab) -> StateSet) {
         for line in &self.outline {
             dashed_outline(draw, style, line);
         }
-        match self.mode() {
-            GizmoMode::Rotate => {
-                let colors = axis_colors(style);
-                for (axis, ring) in self.rings.iter().enumerate().filter(|(_, ring)| !ring.is_empty()) {
-                    paint_ring(draw, style, ring, colors[axis], &state_of(RoundGrab::Ring(axis)));
-                }
-            }
-            GizmoMode::Scale => {
-                for size in &self.sizes {
-                    let state = state_of(RoundGrab::Size(size.axes));
-                    match size.along {
-                        Some(along) => size_arrow(draw, style, size.at, along, &state),
-                        None => handle_dot(draw, style, size.at, &state),
-                    }
-                }
-            }
-            GizmoMode::Move | GizmoMode::PlaceOnSurface => {
-                move_handles(draw, style, self.center, self.arrows, |axis| state_of(RoundGrab::Axis(axis)), &state_of(RoundGrab::Slide));
+        let colors = axis_colors(style);
+        for (axis, ring) in self.rings.iter().enumerate().filter(|(_, ring)| !ring.is_empty()) {
+            paint_ring(draw, style, ring, colors[axis], &state_of(RoundGrab::Ring(axis)));
+        }
+        for size in &self.sizes {
+            let state = state_of(RoundGrab::Size(size.axes));
+            match size.along {
+                Some(along) => size_arrow(draw, style, size.at, along, &state),
+                None => handle_dot(draw, style, size.at, &state),
             }
         }
+        move_handles(draw, style, self.center, self.arrows, |axis| state_of(RoundGrab::Axis(axis)), &state_of(RoundGrab::Slide));
     }
 }
 
@@ -497,9 +446,7 @@ pub(crate) mod tests {
     use texturecraft_engine::core::{Fill, LayerId, LayerKind, Projection, Projector};
 
     use super::*;
-    use crate::frame_gizmo::tests::{
-        ball_app, drag, drag_frames, fill_app, fill_app_with, grab_at, panel_xyz, press_and_move, projection, scene_space, show_handles,
-    };
+    use crate::frame_gizmo::tests::{ball_app, drag, drag_frames, fill_app, fill_app_with, grab_at, panel_xyz, press_and_move, projection, scene_space};
 
     fn gizmo(harness: &egui_kittest::Harness<'_, TextureCraftApp>) -> RoundGizmo {
         RoundGizmo::shown(harness.state(), harness.state().viewport_rect).unwrap()
@@ -512,61 +459,6 @@ pub(crate) mod tests {
             | Projection::Cylindrical { projector, offset, .. } => (*projector, *offset),
             other => panic!("a round projection: {other:?}"),
         }
-    }
-
-    #[test]
-    fn projection_bar_selects_round_handles_for_layers_and_mask_effects() {
-        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for kind in ["triplanar", "spherical", "cylindrical"] {
-            for mask in [false, true] {
-                let (mut h, _) = if mask { mask_fill_app(kind) } else { fill_app(kind) };
-                assert!(h.query_by_label("Transform tool").is_some(), "{kind}, mask {mask}");
-                assert!(h.query_by_label("Place on surface").is_none());
-                let moving = gizmo(&h);
-                assert_eq!(grab_at(&moving, moving.center), Some(RoundGrab::Slide));
-                h.key_press(egui::Key::E);
-                h.run_steps(2);
-                let turning = gizmo(&h);
-                assert_ne!(grab_at(&turning, turning.center), Some(RoundGrab::Slide));
-                assert!(turning.rings.iter().flatten().any(|at| matches!(grab_at(&turning, *at), Some(RoundGrab::Ring(_)))));
-                h.key_press(egui::Key::R);
-                h.run_steps(2);
-                let scaling = gizmo(&h);
-                let dot = scaling.sizes[0];
-                assert_eq!(grab_at(&scaling, dot.at), Some(RoundGrab::Size(dot.axes)));
-                assert_eq!(grab_at(&scaling, scaling.center), None);
-                h.key_press(egui::Key::W);
-                h.run_steps(2);
-                assert_eq!(grab_at(&gizmo(&h), moving.center), Some(RoundGrab::Slide));
-            }
-        }
-    }
-
-    #[test]
-    fn projection_bar_round_axes_follow_space_size_and_snap_steps() {
-        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut h, _) = fill_app_with(json!({"projection": "spherical", "projectorRotation": [0.0, 0.0, 30.0]}));
-        h.state_mut().ui.projection_toolbar.grid_steps = 0.125;
-        h.state_mut().ui.projection_toolbar.angle_steps = 30.0;
-        let local = gizmo(&h);
-        h.key_press(egui::Key::T);
-        h.key_press(egui::Key::Plus);
-        h.run_steps(2);
-        let world = gizmo(&h);
-        let tip = world.arrows[0].unwrap();
-        assert!(tip.distance(world.center) > local.arrows[0].unwrap().distance(local.center));
-        assert!((tip - world.center).normalized().dot((local.arrows[0].unwrap() - local.center).normalized()) < 0.99);
-        let rect = h.state().viewport_rect;
-        let grid = h.state().ui.projection_toolbar.grid_step();
-        let to = tip + world.steps[0].unwrap() * (grid * 1.4);
-        let edit = world.params(h.state(), rect, RoundGrab::Axis(0), tip, to, true).unwrap();
-        let offset: [f32; 3] = serde_json::from_value(edit["offset"].clone()).unwrap();
-        let moved = world.world(-Vec3::from(offset)) - world.mesh_center;
-        assert!(moved.distance(Vec3::X * grid) < 1e-4, "{moved:?}");
-        let start = world.center + vec2(40.0, 0.0);
-        let edit = world.params(h.state(), rect, RoundGrab::Ring(2), start, start + vec2(0.0, 25.0), true).unwrap();
-        let turn = edit["projectorRotation"][2].as_f64().unwrap() - 30.0;
-        assert!((turn.abs() - 30.0).abs() < 1e-3);
     }
 
     #[test]
@@ -667,7 +559,6 @@ pub(crate) mod tests {
         assert!(offset[0] < -0.05 && offset[1].abs() < 1e-3 && offset[2].abs() < 1e-3, "the X arrow moves the centre along X: {offset:?}");
         assert_eq!(projector.rotation, [0.0; 3]);
 
-        show_handles(&mut harness, GizmoMode::Rotate);
         let moved = gizmo(&harness);
         assert!(moved.center.x > start.center.x + 20.0, "the centre follows: {moved:?}");
 
@@ -682,7 +573,6 @@ pub(crate) mod tests {
         assert!(turned.rotation[2].abs() > 30.0 && turned.rotation[0].abs() < 1e-2, "{:?}", turned.rotation);
         assert!(gizmo(&harness).center.distance(moved.center) < 1.0, "turning keeps the centre");
 
-        show_handles(&mut harness, GizmoMode::Scale);
         let scaling = gizmo(&harness);
         let dot = scaling.sizes.iter().find(|size| size.axes == [true; 3]).expect("the even-scale dot").at;
         let center = scaling.center;
@@ -699,7 +589,6 @@ pub(crate) mod tests {
     fn a_cylinders_top_dot_stretches_its_height_and_a_tri_planar_box_moves_by_its_texture_offset() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, layer) = fill_app("cylindrical");
-        show_handles(&mut harness, GizmoMode::Scale);
         let cylinder = gizmo(&harness);
         let height = cylinder.sizes.iter().find(|size| size.axes == [false, true, false]).expect("the height handle");
         let SizeHandle { at: top, axes, along } = *height;
@@ -744,16 +633,13 @@ pub(crate) mod tests {
             };
 
             // A sphere's one dot scales it evenly, a cylinder's height arrow stretches it along its axis
-            show_handles(&mut harness, GizmoMode::Scale);
             let start = gizmo(&harness);
             let axes = if kind == "spherical" { [true; 3] } else { [false, true, false] };
             let dot = start.sizes.iter().find(|size| size.axes == axes).unwrap_or_else(|| panic!("{kind}: its size handle {axes:?}")).at;
             drag_frames(&mut harness, layer, dot, start.center + (dot - start.center) * 1.5, Modifiers::NONE, true, read);
-            show_handles(&mut harness, GizmoMode::Move);
             let tip = gizmo(&harness).arrows[0].unwrap();
             let center = gizmo(&harness).center;
             drag_frames(&mut harness, layer, tip, tip + (tip - center).normalized() * 30.0, Modifiers::NONE, true, read);
-            show_handles(&mut harness, GizmoMode::Rotate);
             let turned = gizmo(&harness);
             let clear = |p: &&Pos2| turned.rings[..2].iter().flatten().map(|other| other.distance(**p)).fold(f32::INFINITY, f32::min);
             let on_ring = *turned.rings[2].iter().max_by(|a, b| clear(a).total_cmp(&clear(b))).unwrap();
@@ -837,7 +723,6 @@ pub(crate) mod tests {
         harness.state_mut().session.camera.yaw = 0.0;
         harness.run_steps(2);
 
-        show_handles(&mut harness, GizmoMode::Rotate);
         let front = gizmo(&harness);
 
         assert!(front.rings[0].is_empty(), "the X ring seen edge on is left out: {:?}", front.rings[0]);
@@ -921,7 +806,6 @@ pub(crate) mod tests {
     fn a_sphere_scales_from_one_dot_and_a_tri_planar_box_from_its_corner_and_faces() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, layer) = fill_app("spherical");
-        show_handles(&mut harness, GizmoMode::Scale);
         let start = gizmo(&harness);
 
         assert_eq!(start.sizes.len(), 1, "one dot: {:?}", start.sizes);
@@ -934,7 +818,6 @@ pub(crate) mod tests {
         assert!(scaled.scale.iter().all(|scale| (scale - 1.4).abs() < 0.08), "it scales evenly: {:?}", scaled.scale);
 
         let (mut harness, layer) = fill_app("triplanar");
-        show_handles(&mut harness, GizmoMode::Scale);
         let start = gizmo(&harness);
         let corner = start.sizes.iter().find(|size| size.axes == [true; 3]).expect("a corner dot").at;
         drag(&mut harness, corner, start.center + (corner - start.center) * 1.25, Modifiers::NONE);
@@ -992,14 +875,12 @@ pub(crate) mod tests {
         assert_eq!(projector_and_offset(&projection(&harness, layer)).0.scale, mirrored, "so does a move along an arrow");
 
         let before_turn = projector_and_offset(&projection(&harness, layer)).0;
-        show_handles(&mut harness, GizmoMode::Rotate);
         let ring = gizmo(&harness).rings[2].clone();
         drag(&mut harness, ring[CIRCLE_POINTS / 8], ring[CIRCLE_POINTS / 8 + 3], Modifiers::NONE);
         let turned = projector_and_offset(&projection(&harness, layer)).0;
         assert_ne!(turned.rotation, before_turn.rotation, "the ring turns it");
         assert_eq!(turned.scale, mirrored, "and keeps the mirror");
 
-        show_handles(&mut harness, GizmoMode::Scale);
         let resized = gizmo(&harness);
         let dot = resized.sizes.iter().find(|size| size.axes == [true; 3]).expect("the even-scale dot").at;
         drag(&mut harness, dot, resized.center + (dot - resized.center) * 1.5, Modifiers::NONE);
@@ -1061,16 +942,6 @@ pub(crate) mod tests {
         harness.run_steps(2);
         assert!(gizmo(&harness).sizes.len() > 1, "the projector shows");
         (harness, layer)
-    }
-
-    #[test]
-    fn projection_bar_keeps_quick_mask_brush_controls() {
-        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (harness, _) = quick_mask_paint_app();
-        assert!(harness.output().shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Flow" && text.pos.y < harness.state().viewport_rect.top() && shape.clip_rect.contains(text.pos))
-        }));
-        assert!(harness.query_by_label("Transform tool").is_some());
     }
 
     /// A Ctrl+drag that starts on a handle changes the brush only: the projector stays where it is
@@ -1234,7 +1105,6 @@ pub(crate) mod tests {
         harness.state_mut().session.camera.pitch = 0.0;
         harness.run_steps(2);
 
-        show_handles(&mut harness, GizmoMode::Scale);
         let end_on = gizmo(&harness);
         let across = [true, true, false];
         let dot = end_on.sizes.iter().find(|size| size.axes == across).unwrap_or_else(|| panic!("the across dot: {:?}", end_on.sizes)).at;

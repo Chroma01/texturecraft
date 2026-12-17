@@ -438,12 +438,6 @@ pub struct TextureCraftApp {
     pub(crate) save_jobs: JobQueue<u64, texturecraft_engine::Result<texturecraft_engine::file_cmds::SaveOutput>>,
     /// MaterialCraft cooks and imports; at most one is live.
     pub(crate) link_jobs: JobQueue<LinkKey, LinkResult>,
-    /// The session log whose USD warnings were last reported, so each import or reload reports once
-    scene_log_id: Option<u64>,
-    /// That log's USD warnings, which Open Log on their notice restores after General was cleared
-    scene_warnings: Vec<texturecraft_engine::LogEntry>,
-    /// The text of the notice that reports them, taken back when another log replaces it
-    scene_notice: Option<String>,
     /// Texture sets the GPU could not hold, and the text of the one sticky toast naming them.
     pub(crate) gpu_memory: (Vec<String>, Option<String>),
     /// The viewport's notice while composite pipelines compile (`ui.inspect`'s `shaderCompile`)
@@ -733,9 +727,6 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             save_jobs,
             link_jobs,
-            scene_log_id: None,
-            scene_warnings: Vec::new(),
-            scene_notice: None,
             gpu_memory: (Vec::new(), None),
             shader_compile: None,
             bake: None,
@@ -1035,43 +1026,6 @@ impl TextureCraftApp {
     /// The texture sets a bake covers: the one filter the Bake button, `ui.bake.start` and the warnings share.
     pub fn bakeable_sets(&self) -> Vec<usize> {
         bake_mode::bake_checks::baked_sets(&self.session).collect()
-    }
-
-    /// Each successful import or reload installs a fresh log, even for the same project: its USD warnings get one
-    /// sticky notice, whose Open Log restores the whole list should General have been cleared since
-    fn report_scene_warnings(&mut self) {
-        if self.scene_log_id == Some(self.session.log_id) {
-            return;
-        }
-
-        self.scene_log_id = Some(self.session.log_id);
-        if let Some(shown) = self.scene_notice.take() {
-            self.withdraw(&shown);
-        }
-        self.scene_warnings = self.session.log.iter().filter(|entry| entry.source == texturecraft_engine::log::USD_SOURCE).cloned().collect();
-        if self.scene_warnings.is_empty() {
-            return;
-        }
-
-        // Bound layout work for long names and large scenes
-        const MAX_NOTICE_CHARS: usize = 1200;
-        let mut details = self.scene_warnings.iter().flat_map(|entry| "\n• ".chars().chain(entry.message.chars()));
-        let mut text = i18n::tr("Some USD content could not be loaded").to_string();
-        text.extend(details.by_ref().take(MAX_NOTICE_CHARS));
-        if details.next().is_some() {
-            text.push('…');
-        }
-        self.toast_sticky_with_action(text.clone(), notices::ToastAction::SceneLog);
-        self.scene_notice = Some(text);
-    }
-
-    /// The USD warnings of the open scene back in the log, unless the log still holds them (Open Log on the scene's
-    /// notice after General was cleared)
-    pub(crate) fn restore_scene_warnings(&mut self) {
-        self.scene_notice = None;
-        if !self.session.log.iter().any(|entry| entry.source == texturecraft_engine::log::USD_SOURCE) {
-            self.session.log.extend(std::mem::take(&mut self.scene_warnings));
-        }
     }
 
     /// Bake texture sets in the background, one after another; invalid set indices show an error without starting anything
@@ -2007,7 +1961,6 @@ impl eframe::App for TextureCraftApp {
             self.framework_dialogs.run(ui);
         }
         windows::unsaved(self, &ctx);
-        self.report_scene_warnings();
         #[cfg(not(target_arch = "wasm32"))]
         self.framework_files.pump(Some(&*frame));
 

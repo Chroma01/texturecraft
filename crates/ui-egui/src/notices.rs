@@ -33,8 +33,6 @@ pub(crate) enum ToastAction {
     },
     /// "Open Log": show the Log panel on its General channel (a bake that failed points there).
     OpenLog,
-    /// "Open Log" on a USD scene notice: its warnings back in the log if General was cleared, then the Log panel.
-    SceneLog,
 }
 
 impl ToastAction {
@@ -43,7 +41,7 @@ impl ToastAction {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             ToastAction::UpdateResources { .. } => "Update",
-            ToastAction::OpenLog | ToastAction::SceneLog => "Open Log",
+            ToastAction::OpenLog => "Open Log",
         }
     }
 
@@ -58,10 +56,6 @@ impl ToastAction {
             ToastAction::OpenLog => {
                 app.ui.log_channel = crate::log_panel::LogChannel::General;
                 crate::docking::open_panel(app, crate::docking::Panel::Log);
-            }
-            ToastAction::SceneLog => {
-                app.restore_scene_warnings();
-                ToastAction::OpenLog.run(app);
             }
         }
     }
@@ -152,11 +146,6 @@ impl TextureCraftApp {
     /// A warning that stays until the user dismisses it (a failure the user must read).
     pub(crate) fn toast_sticky(&mut self, text: impl Into<String>) -> NoticeId {
         self.notices.post(text.into(), true, true, None)
-    }
-
-    /// A failure notice that stays until the user dismisses it, with a button that runs `action`.
-    pub(crate) fn toast_sticky_with_action(&mut self, text: impl Into<String>, action: ToastAction) {
-        self.notices.post(text.into(), true, true, Some(action));
     }
 
     /// A notice with a button that runs `action`.
