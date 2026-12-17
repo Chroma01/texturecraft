@@ -1,6 +1,6 @@
 //! Embeds the translation catalogs and the optional craft-fonts faces (storytold/craft-fonts) when
-//! `CRAFT_FONTS_DIR` points at a checkout: the Japanese, Simplified Chinese and Arabic faces through
-//! `craft-fonts-build`, cut to the characters the catalogs use, and Inter for the interface from the
+//! `CRAFT_FONTS_DIR` points at a checkout: the interface faces its manifest marks (role `ui`) through
+//! `craft-fonts-build`, cut to the characters the catalogs use, as WordCraft does, and Inter for the interface from the
 //! checkout's Latin manifest, without its Private Use Area ([`without_private_use`]). Without a checkout the
 //! tables are empty and the UI uses egui's and the system's fonts.
 
@@ -30,7 +30,7 @@ fn main() {
         }
     };
     let catalogs: Vec<PathBuf> = locales.iter().flat_map(|locale| locale.files().map(Path::to_path_buf)).collect();
-    if let Err(e) = Embed::new().scripts(&["Jpan", "Hans", "Arab"]).subset_to(catalogs).write("craft_fonts.rs") {
+    if let Err(e) = Embed::new().subset_to(catalogs).write("craft_fonts.rs") {
         println!("cargo::error=craft-fonts: {e}");
     }
 
