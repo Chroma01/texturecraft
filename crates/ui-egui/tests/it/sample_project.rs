@@ -45,6 +45,8 @@ fn pick(harness: &mut Harness<'static, TextureCraftApp>, answer: Value) {
     let reply = control(harness, "ui.pick", &answer);
     assert_eq!(reply["ok"], true, "ui.pick: {reply}");
     harness.run_steps(3);
+    // A picked project is read on a worker
+    super::project_loading::settle(harness);
 }
 
 fn open_sample_menu_entry(harness: &mut Harness<'static, TextureCraftApp>) {

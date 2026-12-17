@@ -93,6 +93,8 @@ fn open_returns_at_once_and_the_answer_opens_the_project_later() {
     assert_ne!(h.state().session.doc.project.name, "Picked", "the menu click does not wait for the picker");
     answer(&mut h, files(&file));
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
+
     assert_eq!(h.state().session.doc.project.name, "Picked");
     assert_eq!(h.state().ui.recent.first().map(String::as_str), Some(file.display().to_string().as_str()));
 }
@@ -107,6 +109,19 @@ fn a_canceled_dialog_changes_nothing() {
     assert_eq!(h.state().session.doc.project.name, name);
     assert!(super::notices(&h).is_empty(), "no notice is shown");
     assert!(pending_pick(&mut h).is_null(), "nothing is left waiting");
+}
+
+#[test]
+fn canceling_the_open_picker_keeps_the_unsaved_project_dirty() {
+    let mut h = harness(true);
+
+    invoke(&mut h, "file.open");
+    assert!(h.state().ui.windows.unsaved.is_none(), "Open asks to save only once a file is picked");
+    answer(&mut h, cancel());
+    h.run_steps(3);
+
+    assert!(h.state().ui.windows.unsaved.is_none());
+    assert!(h.state().session.modified);
 }
 
 #[test]

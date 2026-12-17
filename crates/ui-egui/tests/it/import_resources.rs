@@ -96,11 +96,21 @@ impl Heard {
 }
 
 /// Runs the frames after a drop, one by one, writing down what the live regions say in each. The frames run past the
-/// time the status node keeps a text, so a text said twice would show twice.
+/// time the status node keeps a text, so a text said twice would show twice; a dropped project is read on a worker, so
+/// they run on until it is open.
 fn listen(h: &mut Harness<'_, TextureCraftApp>) -> Heard {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut frames = Vec::new();
-    for _ in 0..6 {
+    let mut since_load = 0;
+    while since_load < 6 {
+        assert!(std::time::Instant::now() < deadline, "the dropped project did not finish loading");
         h.step();
+        if h.state().loading() {
+            since_load = 0;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        } else {
+            since_load += 1;
+        }
         let said = h
             .root()
             .children_recursive()
@@ -385,6 +395,55 @@ fn a_drop_can_queue_images_after_opening_a_project() {
     assert!(row(&h, "accepted.png").is_some());
     assert_eq!(heard.times("No project is open"), 1);
     assert_eq!(heard.times("Queued 1 file for import"), 1);
+}
+
+#[test]
+fn a_drop_of_two_projects_and_an_image_opens_both_in_order_and_queues_the_image_in_the_last() {
+    let dir = TempDir::new("import-resources-drop-two-projects");
+    let image = png(&dir, "last.png");
+    let mut paths = Vec::new();
+    for name in ["First", "Second"] {
+        let path = dir.join(format!("{name}.tcraft"));
+        let project = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+        paths.push(path);
+    }
+    let mut h = app();
+    h.state_mut().session.modified = false;
+
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+    h.input_mut().dropped_files = [paths[0].clone(), paths[1].clone(), image].map(dropped_path::handle).into();
+    h.run_steps(3);
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Second", "the second project opens after the first, as it did when opening was instant");
+    assert!(row(&h, "last.png").is_some(), "the image waits for the project that opens last");
+}
+
+#[test]
+fn a_drop_waiting_for_discard_confirmation_keeps_its_image_with_the_open_request() {
+    let dir = TempDir::new("import-resources-drop-confirm");
+    let image = png(&dir, "next.png");
+    let path = dir.join("Next.tcraft");
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().session.modified = true;
+    let original = h.state().session.project_id;
+
+    h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.project_id, original);
+    assert!(h.state().ui.windows.import_resources.is_none());
+
+    h.get_by_label("Don't Save").click();
+    h.run_steps(3);
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Next");
+    assert!(row(&h, "next.png").is_some());
 }
 
 #[test]

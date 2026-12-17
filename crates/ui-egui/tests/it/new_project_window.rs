@@ -80,6 +80,7 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
 
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(new_project_dialog(&mut h).is_some(), "a failed Create keeps the dialog open");
     assert_eq!(form(&mut h)["file"], json!(path), "with its values");
@@ -96,6 +97,7 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
     let id = new_project_dialog(&mut h).unwrap()["id"].clone();
     control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(new_project_dialog(&mut h).is_none(), "a successful Create closes the dialog");
     assert!(h.query_by_label("Import PBR Textures").is_none(), "the new project drops the old project's PBR import");
@@ -119,6 +121,26 @@ fn replacing_the_project_through_the_command_discards_a_pending_pbr_import() {
 
     assert_eq!(h.state().session.doc.project.name, "tiles");
     assert!(h.query_by_label("Import PBR Textures").is_none(), "a replacement cannot keep the previous project's pending import");
+}
+
+#[test]
+fn create_reads_the_mesh_in_the_background_and_the_form_is_hidden_meanwhile() {
+    let mut h = harness();
+    let dir = TempDir::new("new-project-create-background");
+    set(&mut h, "file", json!(mesh_file(&dir, TILE_1002_QUAD)));
+    let open_project = h.state().session.doc.project.name.clone();
+
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    super::project_loading::step_until_submitted(&mut h);
+
+    assert!(h.state().loading(), "the mesh is read on a worker");
+    assert!(new_project_dialog(&mut h).is_none(), "the form is hidden while it is read, so the status bar's Cancel is reachable");
+    assert_eq!(h.state().session.doc.project.name, open_project, "the open project is not replaced yet");
+
+    super::project_loading::settle(&mut h);
+
+    assert!(new_project_dialog(&mut h).is_none(), "the form stays closed once the project is ready");
+    assert_eq!(h.state().session.doc.project.name, "tiles");
 }
 
 #[test]
@@ -237,19 +259,23 @@ fn ticking_uv_tiles_creates_a_uv_tile_project() {
             h.get_by_role_and_label(Role::CheckBox, "Rebuild mesh UVs").click();
             h.run_steps(3);
         }
+
         h.get_by_role_and_label(Role::CheckBox, "Import cameras").click();
         h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "Create").click();
         h.run_steps(3);
+        super::project_loading::settle(&mut h);
 
         assert!(new_project_dialog(&mut h).is_none(), "the dialog closes");
         let app = h.state();
         assert_eq!(app.session.doc.project.name, "tiles");
         assert_eq!(app.session.doc.project.texture_sets[0].uv_tiles, expected_tiles, "UV tiles enabled: {enable_uv_tiles}, rebuild UVs: {rebuild_uvs}");
         assert_eq!(app.session.doc.project.texture_sets[0].resolution, 128);
+
         if rebuild_uvs {
             let bytes = texturecraft_engine::formats::save_project_bytes(&app.session.project_file()).unwrap();
             let reopened = texturecraft_engine::Session::from_project_bytes(&bytes).unwrap();
+
             assert_eq!(reopened.source_mesh().uvs, app.session.source_mesh().uvs);
             assert_eq!(reopened.doc.project.format_version, texturecraft_engine::core::project::REBUILT_MESH_UVS_VERSION);
         }
@@ -293,6 +319,7 @@ fn create_asks_before_discarding_edits_made_after_the_form_opened() {
 
     h.get_by_role_and_label(Role::Button, "Don't Save").click();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert!(new_project_dialog(&mut h).is_some(), "a refused replacement keeps the form");
     assert!(h.state().session.modified, "a failed replacement keeps the old project dirty");
@@ -302,7 +329,12 @@ fn create_asks_before_discarding_edits_made_after_the_form_opened() {
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Don't Save").click();
-    h.run_steps(3);
+    super::project_loading::step_until_submitted(&mut h);
+
+    assert!(h.state().loading());
+    assert!(h.state().session.modified, "discard consent may only take effect when this replacement succeeds");
+
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "tiles");
     assert!(new_project_dialog(&mut h).is_none());

@@ -63,6 +63,7 @@ fn harness_for(dir: &Path) -> Harness<'static, TextureCraftApp> {
 fn create(h: &mut Harness<'_, TextureCraftApp>) {
     h.get_by_role_and_label(egui::Role::Button, "Create").click();
     h.run_steps(3);
+    super::project_loading::settle(h);
 }
 
 /// 4×4 PNGs named `files` in a fresh folder, as their full paths; green 0.2 shows which way a normal map was read
@@ -115,6 +116,26 @@ fn create_imports_the_listed_maps_in_the_chosen_normal_format() {
 
     new_project(&mut h);
     assert_eq!(form(&mut h).unwrap()["bakedMaps"], json!([]), "the next new project starts with no files");
+}
+
+#[test]
+fn creation_imports_submitted_maps_even_if_the_draft_is_reset() {
+    let dir = TempDir::new("new-project-baked-maps-reset");
+    let mut h = harness_for(&dir);
+    let paths = bake_files(&dir, &["Ball_normal.png"]);
+    set(&mut h, json!([{"field": "bakedMaps", "value": paths}]));
+
+    h.get_by_role_and_label(egui::Role::Button, "Create").click();
+    super::project_loading::step_until_submitted(&mut h);
+    assert!(h.state().loading());
+
+    // Reset UI while the mesh is read: the app's own form state goes back to its defaults
+    h.state_mut().ui.adopt_layout(texturecraft_ui_egui::UiState::default());
+    super::project_loading::settle(&mut h);
+
+    let session = &h.state().session;
+    assert_eq!(session.doc.project.name, "Ball");
+    assert!(session.doc.baked.get(&0).is_some_and(|baked| baked.maps.contains_key(&BakedMap::Normal)));
 }
 
 #[test]

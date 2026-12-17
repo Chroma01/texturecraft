@@ -117,6 +117,7 @@ fn new_project_opens_on_the_template_of_the_last_project() {
     h.run_steps(2);
     call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     h.run_steps(4);
+    super::project_loading::settle(&mut h);
     assert!(open_dialogs(&mut h).is_empty(), "the project was created and the dialog is gone");
     assert_eq!(h.state().ui.last_template, "My starter");
 

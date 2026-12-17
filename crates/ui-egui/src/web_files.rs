@@ -197,6 +197,12 @@ fn is_image_path(path: &std::path::Path) -> bool {
 /// The files the window's drop target took in this pass. A desktop file is a path; a browser file carries its bytes.
 pub(crate) fn dropped_files(app: &mut TextureCraftApp, policy: DropPolicy, files: &OsFiles) {
     #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        refuse_drop_while_loading(app);
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     {
         let paths: Vec<_> = files.files.iter().filter(|file| policy.takes(file)).filter_map(|file| file.path.clone()).collect();
         if paths.is_empty() {
@@ -224,28 +230,51 @@ pub(crate) fn dropped_files(app: &mut TextureCraftApp, policy: DropPolicy, files
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+pub(crate) fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+    if app.loading() {
+        refuse_drop_while_loading(app);
+        return;
+    }
+
+    continue_drop(app, paths.into_iter().collect());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_drop_while_loading(app: &mut TextureCraftApp) {
+    app.toast(tr("A project is loading. Drop the files again when it is open."), true);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn continue_drop(app: &mut TextureCraftApp, mut paths: std::collections::VecDeque<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+
     let queue_before_drop = app.ui.windows.import_resources.as_ref().map(|window| (window.opening_id, window.rows.len()));
 
     let mut rejection_announced = false;
     let mut images = Vec::new();
-
-    for path in paths {
+    while let Some(path) = paths.pop_front() {
         if is_image_path(&path) {
             images.push(path);
             continue;
         }
 
-        // A project file can replace the project that owns the queued images
         crate::import_resources::queue_dropped_images(app, std::mem::take(&mut images), &mut rejection_announced);
 
         let display_path = path.display().to_string();
         let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("");
         if MATERIAL_EXTS.iter().any(|material| extension.eq_ignore_ascii_case(material)) {
             app.run("material.load", serde_json::json!({ "path": display_path }));
-        } else {
-            crate::windows::open_path(app, &display_path);
+            continue;
         }
+
+        // Keep subsequent paths with the request that can establish their destination
+        crate::windows::open_dropped_path(app, display_path, paths);
+        if !app.loading() {
+            crate::import_resources::announce_drop_additions(app, queue_before_drop);
+        }
+        return;
     }
 
     crate::import_resources::queue_dropped_images(app, images, &mut rejection_announced);

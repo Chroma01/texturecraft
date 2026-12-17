@@ -220,6 +220,12 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return false;
     }
 
+    // The open project waits for the one being read
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        return false;
+    }
+
     if UNAVAILABLE.contains(&id) {
         return false;
     }
@@ -321,7 +327,10 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         crate::projection_gizmo::end_drag_before_undo(app, ctx);
     }
 
-    if matches!(id, "file.open" | "file.close") && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into())) {
+    // On the desktop Open asks once a file is picked (`windows::open_path`), so the question names what replaces the project
+    if (id == "file.close" || (cfg!(target_arch = "wasm32") && id == "file.open"))
+        && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into()))
+    {
         return;
     }
 
@@ -626,6 +635,11 @@ pub(crate) fn run_fired(app: &mut TextureCraftApp, ctx: &egui::Context, fired: V
         })
         .collect();
     let fired = crate::keymap::in_input_order(fired, clicked);
+
+    // The open project waits for the one being read: what fired while it loads runs nothing, now or later
+    if app.project_loading() {
+        return;
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     let fired: Vec<Fired> = {

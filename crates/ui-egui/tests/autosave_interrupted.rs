@@ -53,6 +53,24 @@ fn listen(harness: &mut Harness<'_, TextureCraftApp>, frames: usize) -> Vec<(Str
     said
 }
 
+/// What the live regions said until the save prompt and the project read on a worker are done, then over a few more
+/// frames.
+fn listen_until_settled(harness: &mut Harness<'_, TextureCraftApp>) -> Vec<(String, egui::accesskit::Live)> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut said = listen(harness, 3);
+    while harness.state().ui.windows.unsaved.is_some() || harness.state().loading() {
+        assert!(std::time::Instant::now() < deadline, "the save prompt or recovery did not finish");
+        said.extend(listen(harness, 1));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    said.extend(listen(harness, 3));
+    said
+}
+
+fn settle_recovery(harness: &mut Harness<'_, TextureCraftApp>) {
+    let _ = listen_until_settled(harness);
+}
+
 fn offers(harness: &Harness<'_, TextureCraftApp>, name: &str) -> bool {
     harness.query_by_label(&format!("Recover {name}")).is_some()
 }
@@ -80,6 +98,7 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     quit.retire().unwrap();
 
     let mut first = start();
+
     assert!(offers(&first, "kept") && offers(&first, "unwanted"));
     assert!(!offers(&first, "quit"), "a run that quit normally left nothing to recover");
 
@@ -90,9 +109,11 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     if let Some(focused) = focused {
         first.ctx.memory_mut(|memory| memory.surrender_focus(focused));
     }
+
     first.run_steps(2);
     first.key_press(egui::Key::Escape);
     first.run_steps(3);
+
     assert!(!offers(&first, "kept"), "Escape closes the dialog");
     assert!(!craft::ui::shell::chrome_state(&first.ctx, egui::ViewportId::ROOT).chrome_hidden, "and does not run the command bound to it");
     first.state_mut().finish_session();
@@ -100,7 +121,9 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
 
     let mut closed = start();
     press(&mut closed, "Not now");
+
     assert!(!offers(&closed, "kept"));
+
     closed.state_mut().finish_session();
     drop(closed);
 
@@ -113,6 +136,7 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     assert!(second.get_by_label("Cancel").is_focused(), "the keyboard starts on the answer that keeps the copy");
     second.key_press(egui::Key::Escape);
     second.run_steps(3);
+
     assert!(offers(&second, "unwanted") && unwanted.exists(), "Escape keeps the copy and the dialog");
     press(&mut second, "Discard unwanted");
 
@@ -133,7 +157,7 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     let intact = std::fs::read(&kept).unwrap();
     std::fs::write(&kept, b"broken archive").unwrap();
     second.get_by_label("Recover kept").click();
-    let said = listen(&mut second, 6);
+    let said = listen_until_settled(&mut second);
 
     // The notice center's newest failure card: its title holds the posted text
     let failure = &craft::ui::runtime::toast::snapshot(&second.ctx)
@@ -155,9 +179,9 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     second.run_steps(2);
     second.key_press(egui::Key::Enter);
     second.run_steps(4);
+    settle_recovery(&mut second);
 
     assert!(second.state().ui.windows.unsaved.is_none(), "the replacement was attempted");
-
     assert_eq!(second.state().session.doc.project.name, "work in progress");
     assert!(second.state().session.modified, "a failed replacement must preserve unsaved changes");
     assert!(second.get_by_label("Recover kept").is_focused());
@@ -167,13 +191,15 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     second.get_by_label("Recover kept").click();
 
     // Both the dialog and the live notice precede the archive read
-    let mut said = false;
+    let mut announced_before_open = false;
     for _ in 0..6 {
         second.step();
-        said |= second.query_all_by_label("Recovering kept...").count() >= 2 && second.state().session.doc.project.name != "kept";
+        announced_before_open |= second.query_all_by_label("Recovering kept...").count() >= 2 && second.state().session.doc.project.name != "kept";
     }
 
-    assert!(said, "the dialog said it was opening before the project was read");
+    settle_recovery(&mut second);
+
+    assert!(announced_before_open, "the dialog said it was opening before the project was read");
     assert_eq!(second.state().session.path, None, "the recovered project is saved wherever the user chooses");
     assert_eq!(second.state().session.doc.project.name, "kept");
     assert!(kept.exists());
@@ -182,7 +208,9 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     drop(second);
 
     let mut third = start();
+
     assert!(!offers(&third, "kept"), "every copy was answered");
+
     third.state_mut().finish_session();
     drop(third);
 
@@ -230,9 +258,11 @@ fn check_paged_history(folder: &Path) {
         file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(index + 1)).unwrap();
         record_origin(&copy, None, Some(crashed.id())).unwrap();
     }
+
     drop(crashed);
 
     let mut harness = start();
+
     assert!(offers(&harness, "renamed"));
     assert!(!offers(&harness, "history-0"));
 
@@ -243,6 +273,7 @@ fn check_paged_history(folder: &Path) {
 
     assert!(harness.get_by_label("Recover history-0").is_focused());
     assert!(harness.query_by_label("No known saved project").is_some());
+
     press(&mut harness, "Previous page");
     assert!(harness.get_by_label("Recover renamed").is_focused());
 
@@ -260,10 +291,12 @@ fn check_paged_history(folder: &Path) {
     harness.run_steps(2);
     press(&mut harness, "Recover renamed");
     harness.run_steps(2);
+    settle_recovery(&mut harness);
 
     assert_eq!(harness.state().session.doc.project.name, "renamed project");
     assert!(harness.state().session.path.is_none(), "an offered copy is recovered as unsaved even after it was renamed");
     assert!(!offers(&harness, "renamed"));
+
     harness.state_mut().finish_session();
 }
 
@@ -400,20 +433,14 @@ fn check_stale_after_prompt(folder: &Path, save: bool) {
     harness.run_steps(2);
     press(&mut harness, &format!("Recover {name}"));
     harness.run_steps(2);
+
     assert!(harness.state().ui.windows.unsaved.is_some(), "the recovery selection reached the save prompt");
 
     execute(&mut project("replacement"), "file.saveCopy", &serde_json::json!({ "path": copy })).unwrap();
     std::fs::remove_file(copy.with_extension("origin.json")).unwrap();
 
     harness.get_by_label(if save { "Save" } else { "Don't Save" }).click();
-    let mut said = listen(&mut harness, 3);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while harness.state().ui.windows.unsaved.is_some() {
-        assert!(std::time::Instant::now() < deadline, "the save prompt did not finish");
-        said.extend(listen(&mut harness, 1));
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    said.extend(listen(&mut harness, 3));
+    let said = listen_until_settled(&mut harness);
 
     assert_eq!(harness.state().session.doc.project.name, "original");
     assert_eq!(harness.state().session.modified, !save);

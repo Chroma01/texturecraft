@@ -14,6 +14,8 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{LastUsed, RailFooter, RailTool as RailEntry, SlotId, ToolRail, ToolSlot};
 use craft::ui::runtime::commands::CommandRef;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::runtime::focus::FocusRequest;
 use egui::Ui;
 use serde_json::json;
 use texturecraft_engine::{FillMode, Tool};
@@ -476,9 +478,24 @@ fn resources_updater_button(ui: &mut Ui, _: bool, _: bool) -> bool {
 /// last log line, and the cache readout with the version and the GPU at the end
 pub(crate) fn status_bar(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextureCraftApp) {
     let mut cancel_bake = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let (mut cancel_load, mut focus_cancel_load) = (false, false);
     let readout_app: &TextureCraftApp = app;
 
     Bar::new(tr("Status"), BarKind::Status).trailing(|ui: &mut Ui, _: &mut BodyCx<'_>| cache_status::show(readout_app, ui)).show(ui, |ui, _| {
+        // A project opening or being created on a worker: only its progress and Cancel, which takes focus once
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(job) = &app.load_job {
+            StatusProgress::new(job.label(), None).automation_key("status.load").show(ui);
+            let mut cancel = IconButton::new(IconId::new("close")).label(tr("Cancel")).automation_key("status.load.cancel");
+            if !job.cancel_focus_requested {
+                cancel = cancel.request_focus(FocusRequest::Take);
+                focus_cancel_load = true;
+            }
+            cancel_load = cancel.show(ui).clicked();
+            return;
+        }
+
         if app.session.project_open {
             let (label, reason) = app.gpu.as_ref().map_or((n_("Layers: CPU"), n_("The GPU renderer is unavailable.")), |gpu| gpu.compositor_status());
             StatusMessage::new(tr(label).to_owned()).tooltip(tr(reason).to_owned()).show(ui);
@@ -508,5 +525,13 @@ pub(crate) fn status_bar(ui: &mut Ui, _: &mut BodyCx<'_>, app: &mut TextureCraft
 
     if cancel_bake {
         app.cancel_bake();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    if cancel_load {
+        app.cancel_load();
+        ui.ctx().request_repaint();
+    } else if focus_cancel_load && let Some(job) = app.load_job.as_mut() {
+        job.cancel_focus_requested = true;
     }
 }

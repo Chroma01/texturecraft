@@ -80,7 +80,12 @@ fn err(e: impl std::fmt::Display) -> Value {
 pub fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let settle = settle_ms(ctx.global_style().animation_time);
     let own = Scope::Control { confined: app.control_confined };
-    let requests = app.control.as_mut().map(take_requests).unwrap_or_default();
+    // Keep native control requests in order behind desktop project replacement
+    #[cfg(not(target_arch = "wasm32"))]
+    let wait_for_load = app.loading();
+    #[cfg(target_arch = "wasm32")]
+    let wait_for_load = false;
+    let requests = if wait_for_load { Vec::new() } else { app.control.as_mut().map(take_requests).unwrap_or_default() };
     let outcomes = run_requests(app, ctx, &own, requests);
     if let Some(channel) = app.control.as_mut() {
         settle_requests(channel, &app.framework_dialogs, ctx, outcomes, settle, &own);
@@ -350,6 +355,10 @@ pub fn handle_agent(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str
 /// session for this one request.
 #[cfg(not(target_arch = "wasm32"))]
 fn agent_files(app: &mut TextureCraftApp, method: &str, params: &Value, scope: &crate::agents::AgentScope) -> Result<Value, String> {
+    if app.loading() {
+        return Err("A project is loading; try again when it is open".into());
+    }
+
     let replaces = matches!(method, "project.open" | "mesh.import");
     if replaces && app.session.modified {
         return Err(UNSAVED.into());
@@ -361,30 +370,34 @@ fn agent_files(app: &mut TextureCraftApp, method: &str, params: &Value, scope: &
 
     let workspace = &scope.workspace;
     let mut params = params.clone();
-    // The project's own file, when it is in the write folder.
+
+    // Default to the open archive only when it is in the write folder
     if method == "project.save" && params.get("path").is_none_or(Value::is_null) {
         let own = app.session.path.clone().ok_or("the project has no file yet: give `path`, relative to the write folder (agent_folders)")?;
         let rel = relative_in(workspace.write_folder(), std::path::Path::new(&own))
             .ok_or("the project's own file is outside the folder agents can save to: give `path`, relative to the write folder (agent_folders)")?;
         params["path"] = json!(rel);
     }
+
     let path_before = app.session.path.clone();
     let closed = texturecraft_engine::Session::closed().map_err(|e| e.to_string())?;
     let session = std::mem::replace(&mut app.session, closed);
     let mut headless = texturecraft_automation::Headless::confined(session, workspace.clone());
     let result = headless.handle(method, &params);
     app.session = headless.into_session();
-    // Workspace paths are relative; the window keeps the file's real path, so Save and the title
-    // name the file the agent opened or saved, even when it has the name the old path had.
+
+    // Use the archive's real path for the window title and subsequent saves
     if (app.session.path != path_before || (result.is_ok() && matches!(method, "project.open" | "project.save")))
         && let Some(rel) = app.session.path.clone().filter(|p| std::path::Path::new(p).is_relative())
     {
         let folder = if method == "project.save" { workspace.write_folder() } else { workspace.read_folder() };
         app.session.path = folder.map(|f| f.join(&rel).display().to_string());
     }
+
     if replaces && result.is_ok() {
-        project_replaced(app);
+        app.project_replaced();
     }
+
     result.map_err(|e| e.to_string())
 }
 
@@ -394,15 +407,6 @@ fn relative_in(folder: Option<&std::path::Path>, path: &std::path::Path) -> Opti
     let rel = path.strip_prefix(folder?).ok()?;
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     (!parts.is_empty()).then(|| parts.join("/"))
-}
-
-/// Work from the old project must not reach its replacement.
-fn project_replaced(app: &mut TextureCraftApp) {
-    // A glide still running would carry the old project's camera into the new one
-    app.camera_glide = None;
-    app.discard_resize();
-    crate::pbr_import::discard(app);
-    app.layers_view = Default::default();
 }
 
 fn refresh_draft_preferences(draft: &mut Prefs, previous: &Prefs, current: &Prefs) {
@@ -674,6 +678,11 @@ fn library_method(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, 
 pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, params: &Value) -> Value {
     app.ui.prefs.apply_resource_limits();
 
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() && matches!(method, "command.run" | "ui.bake.start" | "debug.paintTest" | "ui.menu.invoke") {
+        return err("A project is loading; try again when it is open");
+    }
+
     // These direct control jobs bypass the engine command availability check
     if !app.session.project_open && matches!(method, "ui.bake.start" | "debug.paintTest") {
         return err("no project is open");
@@ -726,9 +735,8 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
                         app.thumbs.refresh_saved_files();
                     }
 
-                    // Work from the old project must not reach its replacement
                     if matches!(id, "file.open" | "file.new" | "file.close" | "project.new" | "project.sample") {
-                        project_replaced(app);
+                        app.project_replaced();
                     }
 
                     // The Export dialog cannot operate after Close

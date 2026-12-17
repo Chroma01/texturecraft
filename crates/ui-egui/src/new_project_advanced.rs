@@ -76,6 +76,12 @@ impl NewProjectDialog {
         self.opening_id
     }
 
+    /// The form's values.
+    #[cfg(test)]
+    pub(crate) fn value(&self) -> &NewProject {
+        &self.value
+    }
+
     /// The mesh file the browser picked: its name and its bytes, read when Create is pressed. The desktop tests drive
     /// the browser's pick through it too.
     #[cfg(any(target_arch = "wasm32", test))]
@@ -391,6 +397,11 @@ pub(crate) fn open(app: &mut TextureCraftApp) {
         value.template = template.name;
         value.resolution = template.resolution;
     }
+    open_with(app, value);
+}
+
+/// Opens the form with `value` as a new opening.
+fn open_with(app: &mut TextureCraftApp, value: NewProject) {
     let template_format = (value.template.clone(), session_template_format(app, &value.template));
     let dialog = NewProjectDialog {
         value,
@@ -435,7 +446,7 @@ fn session_template_format(app: &TextureCraftApp, template: &str) -> NormalForma
 /// Runs each pass before the dialog host: refreshes the templates the dialog offers, starts the file pick its body
 /// asked for, and handles a filed Create. Each request and the filed Create are taken once, so a second pass of the
 /// frame finds nothing left and starts nothing again.
-pub(crate) fn poll(app: &mut TextureCraftApp, _ctx: &egui::Context) {
+pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let Some(template) = app.framework_dialogs.get::<NewProjectDialog>().map(|dialog| dialog.value.template.clone()) else { return };
     let template_format = (template.clone(), session_template_format(app, &template));
     let templates = template_choices(app);
@@ -469,17 +480,18 @@ pub(crate) fn poll(app: &mut TextureCraftApp, _ctx: &egui::Context) {
             dialog.held.withdraw();
         }
     } else if !crate::windows::ask_to_save(app, Unsaved::CreateProject(opening_id)) {
-        finish_create(app, opening_id);
+        finish_create(app, ctx, opening_id);
     }
 }
 
-/// Creates the project from the open form `opening_id` names. On success the held Create is accepted (the dialog
-/// closes), the last template is remembered and the baked maps are imported; a failed import keeps its files for
-/// the next form. On failure the held Create is taken back and the form keeps its values. False when no such form
-/// is open or the creation failed.
-pub(crate) fn finish_create(app: &mut TextureCraftApp, opening_id: u64) -> bool {
+/// Creates the project from the open form `opening_id` names. Once creation has started the held Create is accepted
+/// (the dialog closes). In the browser the project is made at once and [`complete_create`] runs here; on the desktop
+/// the mesh is read on a worker, [`complete_create`] runs once it is ready, and a load that fails or is canceled
+/// brings the form back with its values (`reopen`). When creation did not start the held Create is taken back and
+/// the form keeps its values. False when no such form is open or the creation did not start.
+pub(crate) fn finish_create(app: &mut TextureCraftApp, ctx: &egui::Context, opening_id: u64) -> bool {
     let open = app.framework_dialogs.get::<NewProjectDialog>().filter(|dialog| dialog.opening_id() == opening_id);
-    let Some(mut project) = open.map(|dialog| dialog.value.clone()) else { return false };
+    let Some(project) = open.map(|dialog| dialog.value.clone()) else { return false };
     if !create_project(app, &project) {
         if let Some(dialog) = dialog_mut(app) {
             dialog.held.withdraw();
@@ -487,14 +499,36 @@ pub(crate) fn finish_create(app: &mut TextureCraftApp, opening_id: u64) -> bool 
         return false;
     }
 
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        complete_create(app, project);
+        if let Some(dialog) = dialog_mut(app).filter(|dialog| dialog.opening_id() == opening_id) {
+            dialog.answer_ok(Ok(()));
+        }
+    }
+    // The form goes now: the dialog host waits while the project loads, and the status bar's Cancel must be reachable
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.framework_dialogs.get::<NewProjectDialog>().is_some_and(|dialog| dialog.opening_id() == opening_id) {
+        app.framework_dialogs.cancel::<NewProjectDialog>(ctx);
+    }
+    true
+}
+
+/// The project made from the form `project` is open: the last template is remembered and the baked maps are
+/// imported; a failed import keeps its files for the next form.
+pub(crate) fn complete_create(app: &mut TextureCraftApp, mut project: NewProject) {
     app.ui.last_template = project.template.clone();
     app.ui.mode = Mode::Painting;
     apply_after_create(app, &mut project);
     app.ui.new_project_maps = std::mem::take(&mut project.baked_maps);
-    if let Some(dialog) = dialog_mut(app).filter(|dialog| dialog.opening_id() == opening_id) {
-        dialog.answer_ok(Ok(()));
-    }
-    true
+}
+
+/// Brings the form back with the values `project` held when Create was pressed: its creation failed or was canceled
+/// on the worker.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn reopen(app: &mut TextureCraftApp, project: NewProject) {
+    open_with(app, project);
 }
 
 /// The `file.new` command for the form: the chosen mesh file with the settings the engine takes at
@@ -511,10 +545,13 @@ pub fn create_command(new_project: &NewProject) -> Option<Value> {
     }))
 }
 
-/// Create the project; false (with the error reported) when it failed.
+/// Start creating the project on a worker; false (with the error reported) when it did not start.
 #[cfg(not(target_arch = "wasm32"))]
 fn create_project(app: &mut TextureCraftApp, new_project: &NewProject) -> bool {
-    create_command(new_project).is_some_and(|params| app.run("file.new", params).is_some())
+    let Some(params) = create_command(new_project) else { return false };
+
+    let after = crate::background_load::AfterLoad::Create(Box::new(new_project.clone()));
+    app.start_load(params, after, Default::default())
 }
 
 /// Create the project from the mesh file's bytes picked in the browser, as `file.new` does on the

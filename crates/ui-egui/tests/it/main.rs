@@ -88,6 +88,7 @@ mod pen_pressure;
 mod polygon_fill;
 mod popup_press_close;
 mod project_config;
+mod project_loading;
 mod projection_gizmo_cancel;
 mod properties_lists;
 mod properties_popup;
