@@ -46,8 +46,10 @@ pub(crate) struct FrameGizmo {
     pub arrows: [Option<Pos2>; 3],
     /// On screen, the turn ring round the centre in the frame's plane (None when it is edge on)
     pub ring: Option<[Pos2; TURN_RING_POINTS]>,
-    /// A warp's tool bar settings: which handles show, their size and snapping, and the space the arrows move in
-    pub tools: Option<WarpToolbarSettings>,
+    /// The frame's tool bar settings: which handles show, their size and snapping, and the space the arrows move in
+    pub tools: WarpToolbarSettings,
+    /// Quick Mask painting takes priority over planar placement across the whole viewport
+    allow_place: bool,
     /// In the world: the frame's centre, and its across, up and out directions
     origin: Vec3,
     axes: [Vec3; 3],
@@ -122,17 +124,18 @@ impl FrameGizmo {
         let sides = [0, 1, 2, 3].map(|side| corners[side].lerp(corners[(side + 1) % 4], 0.5));
         let center = project(app, rect, origin)?;
 
-        let tools = warp.map(|_| app.ui.warp_toolbar);
-        let manipulator_scale = tools.map_or(1.0, |tools| tools.gizmo_scale());
-        let show_move = tools.is_none_or(|tools| tools.mode == GizmoMode::Move);
-        let show_ring = tools.is_none_or(|tools| tools.mode == GizmoMode::Rotate);
+        let tools = if warp.is_some() { app.ui.warp_toolbar } else { app.ui.projection_toolbar };
+        let allow_place = warp.is_some() || !app.session.quick_mask.editing;
+        let manipulator_scale = tools.gizmo_scale();
+        let show_move = tools.mode == GizmoMode::Move;
+        let show_ring = tools.mode == GizmoMode::Rotate;
 
         // Arrows use the same screen steps as the drag
         let reach = decal.size[0].max(decal.size[1]);
         let axes = [across, up, out];
         let step_along = |axis: Vec3| Some((project(app, rect, origin + axis * reach)? - center) / reach.max(f32::MIN_POSITIVE));
         let steps = axes.map(step_along);
-        let (move_axes, move_steps) = if show_move && tools.is_some_and(|tools| tools.space == GizmoSpace::World) {
+        let (move_axes, move_steps) = if show_move && tools.space == GizmoSpace::World {
             let world_axes = [Vec3::X, Vec3::Y, Vec3::Z];
             (world_axes, world_axes.map(step_along))
         } else {
@@ -163,6 +166,7 @@ impl FrameGizmo {
             arrows,
             ring,
             tools,
+            allow_place,
             origin,
             axes,
             steps,
@@ -209,15 +213,15 @@ impl FrameGizmo {
 
     /// The tool bar's grid step and angle step (0: no snapping) while a drag snaps
     fn snap_steps(&self, snapping: bool) -> (f32, f32) {
-        self.tools.filter(|_| snapping).map_or((0.0, 0.0), |tools| (tools.grid_step(), tools.angle_step()))
+        if snapping { (self.tools.grid_step(), self.tools.angle_step()) } else { (0.0, 0.0) }
     }
 
-    /// The command and params a drag of `grab` from `from` to `to` runs on the canvas `rect`; with `snapping` a warp's moves and turns jump by the tool bar's grid and angle steps
+    /// The command and params a drag of `grab` from `from` to `to` runs on the canvas `rect`; with `snapping` the frame's moves and turns jump by the tool bar's grid and angle steps
     fn edit_on(&self, app: &TextureCraftApp, rect: Rect, grab: FrameGrab, from: Pos2, to: Pos2, snapping: bool) -> Option<(&'static str, Value)> {
         let delta = to - from;
         let center = self.center;
         let (grid_step, angle_step) = self.snap_steps(snapping);
-        let world = self.tools.is_some_and(|tools| tools.space == GizmoSpace::World);
+        let world = self.tools.space == GizmoSpace::World;
 
         let mut params = match grab {
             FrameGrab::Slide => {
@@ -282,9 +286,9 @@ impl FrameGizmo {
         Some((command, params))
     }
 
-    /// Whether the tool bar's mode offers `grab` (a planar's frame, with no tool bar, offers every handle but Place on surface's)
+    /// Whether the tool bar's mode offers `grab`
     fn offers(&self, grab: FrameGrab) -> bool {
-        self.tools.map_or(grab != FrameGrab::Place, |tools| grab.offered_in(tools.mode))
+        grab.offered_in(self.tools.mode) && (grab != FrameGrab::Place || self.allow_place)
     }
 
     /// Where screen point `p` meets the frame's plane, across and up in frame sizes from its centre
@@ -410,9 +414,9 @@ fn solve(across_step: egui::Vec2, up_step: egui::Vec2, delta: egui::Vec2) -> Opt
     Some([(delta.x * up_step.y - delta.y * up_step.x) / determinant, (across_step.x * delta.y - across_step.y * delta.x) / determinant])
 }
 
-/// `value` rounded to the nearest multiple of `step`; a step of 0 (no snapping) leaves it as it is
-fn to_step(value: f32, step: f32) -> f32 {
-    if step > 0.0 { (value / step).round() * step } else { value }
+/// `value` rounded to the nearest multiple of `step`; no step (0, negative or not a number) leaves it as it is
+pub(crate) fn to_step(value: f32, step: f32) -> f32 {
+    if step.is_finite() && step > 0.0 { (value / step).round() * step } else { value }
 }
 
 /// Where a press grabs the centre square: the square grown by `GRAB` on every side
@@ -438,10 +442,15 @@ impl Gizmo for FrameGizmo {
     }
 
     fn same_projection(&self, other: &FrameGizmo) -> bool {
-        self.layer == other.layer && self.effect == other.effect && self.warp.is_some() == other.warp.is_some()
+        if self.layer != other.layer || self.effect != other.effect || self.warp.is_some() != other.warp.is_some() {
+            return false;
+        }
+
+        self.warp.is_some()
+            || (self.tools.mode == other.tools.mode && self.tools.space == other.tools.space && self.offers(FrameGrab::Place) == other.offers(FrameGrab::Place))
     }
 
-    /// The command and params a drag of `grab` from `from` to `to` runs; with Ctrl (Cmd) held a warp's moves and turns jump by the tool bar's grid and angle steps
+    /// The command and params a drag of `grab` from `from` to `to` runs; with Ctrl (Cmd) held the frame's moves and turns jump by the tool bar's grid and angle steps
     fn edit(&self, app: &TextureCraftApp, space: &CanvasSpace, grab: FrameGrab, from: Pos2, to: Pos2, mods: Mods) -> Option<(&'static str, Value)> {
         self.edit_on(app, space.view.rect, grab, from, to, snaps(mods))
     }
@@ -494,7 +503,9 @@ impl Gizmo for FrameGizmo {
 
         for (index, corner) in self.corners.into_iter().enumerate() {
             let grab = if self.warp.is_some() { FrameGrab::Corner(index) } else { FrameGrab::Scale };
-            handle_dot(draw, style, corner, &state_of(grab));
+            if self.offers(grab) {
+                handle_dot(draw, style, corner, &state_of(grab));
+            }
         }
         for (index, side) in self.sides.into_iter().enumerate().filter(|(index, _)| self.offers(FrameGrab::Side(*index))) {
             handle_dot(draw, style, side, &state_of(FrameGrab::Side(index)));
@@ -507,7 +518,7 @@ impl Gizmo for FrameGizmo {
 }
 
 /// Whether a drag with `mods` held snaps to the tool bar's steps: Ctrl, or Cmd on macOS
-fn snaps(mods: Mods) -> bool {
+pub(crate) fn snaps(mods: Mods) -> bool {
     mods.cmd || mods.ctrl
 }
 
@@ -614,9 +625,10 @@ pub(crate) mod tests {
         harness
     }
 
-    /// A warp's gizmo in `mode`, as the tool bar's buttons set it (a planar's has no modes)
+    /// Put the selected projector in the same mode as a click on its toolbar
     pub(crate) fn show_handles(harness: &mut egui_kittest::Harness<'_, TextureCraftApp>, mode: GizmoMode) {
-        harness.state_mut().ui.warp_toolbar.mode = mode;
+        let target = warp_toolbar::TransformTarget::of(harness.state()).unwrap();
+        target.settings(harness.state_mut()).mode = mode;
         harness.run_steps(2);
     }
 
@@ -762,6 +774,7 @@ pub(crate) mod tests {
 
         let steps = harness.state().session.history_labels().len();
 
+        show_handles(&mut harness, GizmoMode::Scale);
         let placed = gizmo(&harness);
         drag(&mut harness, placed.sides[1], placed.center + (placed.sides[1] - placed.center) * 0.5, Modifiers::NONE);
         let Projection::Planar { placed: Some(stretched), .. } = projection(&harness, layer) else { panic!("still placed") };
@@ -781,7 +794,7 @@ pub(crate) mod tests {
         harness.key_press(egui::Key::E);
         harness.run_steps(2);
         assert_eq!(harness.state().ui.warp_toolbar.mode, GizmoMode::Rotate);
-        assert!(gizmo(&harness).tools.is_some_and(|tools| tools.mode == GizmoMode::Rotate));
+        assert_eq!(gizmo(&harness).tools.mode, GizmoMode::Rotate);
         harness.key_press(egui::Key::Plus);
         harness.key_press(egui::Key::T);
         harness.run_steps(2);
@@ -1347,7 +1360,9 @@ pub(crate) mod tests {
             assert_eq!(session.target, StackTarget::Effect(effect), "the failed selection leaves the previous effect target");
             assert!(FrameGizmo::of(harness.state(), &scene_space(&harness)).is_none(), "a stale effect must not show a decal frame");
 
+            harness.state_mut().ui.projection_toolbar.mode = GizmoMode::Scale;
             drag_decal_handle(&mut harness, original.corners[1], original.center + (original.corners[1] - original.center) * 1.5);
+            harness.state_mut().ui.projection_toolbar.mode = GizmoMode::Move;
             drag_decal_handle(&mut harness, original.center, original.center + vec2(40.0, 0.0));
 
             let effect = &harness.state().session.doc.project.effect(effect).unwrap().1.kind;
@@ -1379,6 +1394,7 @@ pub(crate) mod tests {
 
         assert_eq!((inherited.layer, inherited.effect, inherited.decal), (original.layer, original.effect, original.decal));
 
+        harness.state_mut().ui.projection_toolbar.mode = GizmoMode::Scale;
         drag_decal_handle(&mut harness, inherited.corners[1], inherited.center + (inherited.corners[1] - inherited.center) * 1.5);
 
         let edited = gizmo(&harness);
@@ -1434,6 +1450,7 @@ pub(crate) mod tests {
 
         // The bottom edge dot and a corner inside the view (the frame starts bigger than the model). The top edge dot
         // lies under the view header's picker, which takes a press drawn over a handle.
+        show_handles(&mut harness, GizmoMode::Scale);
         let side = gizmo(&harness);
         drag_frames(&mut harness, layer, side.sides[2], side.center + (side.sides[2] - side.center) * 0.5, Modifiers::NONE, true, check(layer));
         let narrowed = placement(&projection(&harness, layer), harness.state().session.mesh.bounds()).unwrap();

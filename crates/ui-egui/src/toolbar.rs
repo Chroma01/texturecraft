@@ -19,7 +19,7 @@ use serde_json::json;
 use texturecraft_engine::{FillMode, Tool};
 
 use crate::TextureCraftApp;
-use crate::frame_gizmo::warp_toolbar::{self, WarpTarget};
+use crate::frame_gizmo::warp_toolbar::{self, TransformTarget};
 use crate::i18n::{n_, tr};
 use crate::project_form::NOT_AVAILABLE;
 use crate::state::{Mode, ViewLayout};
@@ -41,8 +41,8 @@ pub(crate) fn tool_icon(tool: Tool) -> IconId {
     })
 }
 
-/// The top bar: in Painting the selected tool's options (or the warp controls), a rule and the view buttons; the mode
-/// buttons stay at the end, outside the scroll, in every mode
+/// The top bar: in Painting the selected tool's options and the selected projection's transform controls, a rule and the
+/// view buttons; the mode buttons stay at the end, outside the scroll, in every mode
 pub(crate) fn paint_bar(app: &mut TextureCraftApp, ui: &mut Ui) {
     let mode = app.ui.mode;
     Bar::new(tr("Tools"), BarKind::Options).trailing(move |ui: &mut Ui, _: &mut BodyCx<'_>| mode_buttons(ui, mode)).show(ui, |ui, _| {
@@ -50,15 +50,21 @@ pub(crate) fn paint_bar(app: &mut TextureCraftApp, ui: &mut Ui) {
             return;
         }
 
-        let warp_target = WarpTarget::of(app);
-        let tool_usable = warp_target.is_none() && app.session.tool_usable(app.session.tool.tool);
-        if let Some(target) = warp_target {
-            warp_toolbar::controls(app, ui, target);
-        } else if tool_usable {
+        let transform_target = TransformTarget::of(app);
+        // Quick Mask still paints over a selected projection
+        let show_tool = transform_target.is_none() || (app.session.quick_mask.editing && !matches!(transform_target, Some(TransformTarget::Warp(_))));
+        let tool_usable = show_tool && app.session.tool_usable(app.session.tool.tool);
+        if tool_usable {
             tool_controls(app, ui);
         }
+        if let Some(target) = transform_target {
+            if tool_usable {
+                Divider::vertical().show(ui);
+            }
+            warp_toolbar::controls(app, ui, target);
+        }
 
-        if warp_target.is_some() || tool_usable {
+        if transform_target.is_some() || tool_usable {
             Divider::vertical().show(ui);
         }
         view_buttons(app, ui);

@@ -1000,3 +1000,147 @@ fn an_effect_name_cut_short_shows_in_full_on_hover() {
     let at = cut_short(&h, LONG_EFFECT_NAME).center();
     assert!(shows_in_full_on_hover(&mut h, at, LONG_EFFECT_NAME), "the tooltip carries the full effect name");
 }
+
+#[test]
+fn layer_edge_drag_scrolls_both_ways_and_stops_beside_the_list() {
+    let (mut h, _) = harness();
+    for index in 0..30 {
+        execute(&mut h.state_mut().session, "layer.add.paint", &json!({"name": format!("Edge {index}")})).unwrap();
+    }
+    h.run_steps(SETTLE_FRAMES);
+    let row = |h: &Harness<'_, TextureCraftApp>| super::layer_row(h, "Edge 29").rect();
+    let first = row(&h);
+    let bottom = egui::pos2(first.center().x, rows_view(&h).bottom() - 16.0);
+    let top = first.center_top() + egui::vec2(0.0, 6.0);
+    let middle = top.lerp(bottom, 0.5);
+    let history = h.state().session.history_labels();
+
+    h.hover_at(bottom);
+    h.run_steps(4);
+    assert_eq!(row(&h), first, "hover alone must not scroll");
+    h.drag_at(first.center());
+    h.run_steps(2);
+    h.hover_at(bottom);
+    h.run_steps(5);
+    let moving = row(&h).top();
+    assert!(h.ctx.has_requested_repaint(), "a stationary pointer must keep the list moving");
+    h.run_steps(16);
+    assert!(row(&h).top() < moving - first.height(), "holding still reveals lower rows");
+
+    // Beside the rows' columns the list rests, as every framework list does
+    for at in [middle, egui::pos2(rows_view(&h).left() - 30.0, bottom.y)] {
+        h.hover_at(at);
+        h.run_steps(3);
+        let stopped = row(&h);
+        h.run_steps(4);
+        assert_eq!(row(&h), stopped);
+    }
+    let down = row(&h).top();
+    h.hover_at(top);
+    h.run_steps(6);
+    assert!(row(&h).top() > down, "holding at the top scrolls back up");
+    h.drop_at(h.state().viewport_rect.center());
+    h.run_steps(3);
+    assert_eq!(h.state().session.history_labels(), history);
+}
+
+/// The first plain material's tile on the shelf
+fn first_shelf_material(h: &Harness<'_, TextureCraftApp>) -> egui::Pos2 {
+    let first = texturecraft_engine::materials::MATERIALS.iter().filter(|m| !m.smart).min_by_key(|m| m.label.to_lowercase()).unwrap();
+    h.get_all_by_label(first.label).next().unwrap().rect().center()
+}
+
+#[test]
+fn layer_edge_drag_scrolls_away_from_a_revealed_selection() {
+    let (mut h, selected) = harness();
+    for index in 0..30 {
+        execute(&mut h.state_mut().session, "layer.add.paint", &json!({"name": format!("Edge {index}")})).unwrap();
+    }
+    h.run_steps(SETTLE_FRAMES);
+    let target = |h: &Harness<'_, TextureCraftApp>| super::layer_row(h, "Masked fill").rect().top();
+
+    // The panel reveals a newly selected row in one pass; a drag at the edge must not be pulled back to it
+    execute(&mut h.state_mut().session, "layer.select", &json!({"layer": selected.0})).unwrap();
+    h.run_steps(3);
+    let view = rows_view(&h);
+    let top = egui::pos2(view.center().x, view.top() + 6.0);
+    assert!(view.contains(egui::pos2(view.center().x, target(&h))), "the selection is revealed");
+
+    let start = first_shelf_material(&h);
+    h.drag_at(start);
+    h.run_steps(2);
+    h.hover_at(start + egui::vec2(12.0, 12.0));
+    h.run_steps(2);
+    h.hover_at(view.center());
+    h.run_steps(2);
+    assert!(craft::ui::runtime::drag::dragging::<texturecraft_ui_egui::shelf::ShelfDrag>(&h.ctx).is_some());
+    let stopped = target(&h);
+    h.run_steps(4);
+    assert_eq!(target(&h), stopped, "rows stay still under a drag in the middle");
+
+    h.hover_at(top);
+    h.run_steps(4);
+    assert!(target(&h) > stopped, "edge scrolling takes over");
+}
+
+#[test]
+fn layer_edge_drag_moves_to_a_previously_hidden_row_in_one_undo_step() {
+    let (mut h, _) = harness();
+    for index in 0..20 {
+        execute(&mut h.state_mut().session, "layer.add.paint", &json!({"name": format!("Move {index}")})).unwrap();
+    }
+    h.run_steps(SETTLE_FRAMES);
+    let stack = |h: &Harness<'_, TextureCraftApp>| h.state().session.doc.project.texture_sets[h.state().session.ts()].stack.clone();
+    let original = stack(&h);
+    let history = h.state().session.history_labels().len();
+    let start = super::layer_row(&h, "Move 19").rect().center();
+    let bottom = rows_view(&h).bottom();
+    let target = |h: &Harness<'_, TextureCraftApp>| super::layer_row(h, "Move 5").rect().center();
+    assert!(target(&h).y > bottom);
+    h.drag_at(start);
+    h.run_steps(2);
+    h.hover_at(egui::pos2(start.x, bottom - 16.0));
+    for _ in 0..150 {
+        if target(&h).y < bottom - 60.0 {
+            break;
+        }
+        h.run_steps(1);
+    }
+    let at = target(&h);
+    assert!(at.y < bottom - 40.0, "the target scrolled into reach");
+    h.hover_at(at);
+    h.run_steps(3);
+    h.drop_at(at);
+    h.run_steps(3);
+    assert_eq!(h.state().session.history_labels().len(), history + 1);
+    let target_id = original.iter().copied().find(|id| h.state().session.doc.project.layers[id].name == "Move 5").unwrap();
+    let moved = stack(&h);
+    assert!(moved.windows(2).any(|pair| pair == [target_id, *original.last().unwrap()]));
+    execute(&mut h.state_mut().session, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(stack(&h), original);
+}
+
+#[test]
+fn layer_edge_drag_accepts_effects_and_shelf_materials() {
+    for from_shelf in [false, true] {
+        let (mut h, _) = harness();
+        let s = &mut h.state_mut().session;
+        for index in 0..15 {
+            execute(s, "layer.add.paint", &json!({"name": format!("Edge {index}")})).unwrap();
+        }
+        let layer = s.selected_layer().unwrap();
+        execute(s, "effect.add.filter", &json!({"target":"content","filter":"invert","name":"Edge filter"})).unwrap();
+        execute(s, "layer.select", &json!({"layer":layer.0})).unwrap();
+        h.run_steps(SETTLE_FRAMES);
+        click_selected_content_thumbnail(&mut h);
+        let row = super::layer_row(&h, "Edge 14").rect();
+        let start = if from_shelf { first_shelf_material(&h) } else { super::layer_row(&h, "Edge filter").rect().center() };
+        h.drag_at(start);
+        h.run_steps(2);
+        h.hover_at(start + egui::vec2(12.0, 12.0));
+        h.run_steps(2);
+        h.hover_at(egui::pos2(row.center().x, rows_view(&h).bottom() - 16.0));
+        h.run_steps(10);
+        assert!(super::layer_row(&h, "Edge 14").rect().top() < row.top(), "from shelf: {from_shelf}");
+    }
+}
