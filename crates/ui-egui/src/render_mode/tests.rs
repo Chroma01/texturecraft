@@ -321,8 +321,15 @@ fn gpu_app() -> Option<crate::TextureCraftApp> {
 /// Build a GPU rendering frame at a controlled time without executing its callback.
 #[cfg(not(target_arch = "wasm32"))]
 fn draw_gpu(app: &mut crate::TextureCraftApp, context: &egui::Context, time: f64) -> egui::FullOutput {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0));
     context.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
-        assert!(super::advance_gpu(app, ui.ctx(), egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0))).is_some());
+        // The pass paints what it advanced, as the 3D view does: the texture, and the callback that traces
+        let frame = super::advance_gpu(app, ui.ctx(), rect).expect("the GPU traces");
+        let frame = match frame.callback {
+            Some(callback) => super::RenderFrame::Gpu { texture: frame.texture, callback: Box::new(callback) },
+            None => super::RenderFrame::Texture { texture: frame.texture },
+        };
+        ui.painter().extend(super::paint(&frame, rect));
     })
 }
 
