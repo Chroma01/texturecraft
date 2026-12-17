@@ -82,7 +82,6 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
     let mut edit = None;
     let mut affects = None;
     let mut picked_display = None;
-    let mut clamp = None;
     let mut reset_all = false;
     Section::fixed(trf("Levels - {target}", &[("target", &target)])).show(ui, |ui, _| {
         if is_content {
@@ -161,6 +160,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         let apply_auto = app.histograms.take_auto(display, destination_bounds);
 
         let mut clicked = None;
+        let mut clamp = None;
         Row::new().show(ui, |ui, _| {
             let buttons = [
                 (LevelsAction::Reset, tr("Reset"), edited != LevelsCurve::default()),
@@ -180,8 +180,12 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
 
         // Clamp changes what the combined stage samples: counts taken before it are stale
         let input_changed = clamp.is_some() && matches!(request, HistogramRequest::CombinedLevels(..));
-        if input_changed {
-            app.histograms.cancel_auto();
+        if let Some(on) = clamp {
+            if input_changed {
+                app.histograms.cancel_auto();
+            }
+            // Applied in this pass, so an Auto clicked with it samples the clamped input
+            app.run("effect.set", json!({"effect": effect_id.0, "clamp": on}));
         }
 
         // Counts that arrive after Auto was clicked apply it in the pass they arrive in; an Auto clicked with Clamp waits for the new counts
@@ -214,10 +218,6 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         app.run("effect.set", json!({"effect": effect_id.0, "affects": picked.id()}));
         return;
     }
-    if let Some(on) = clamp {
-        app.run("effect.set", json!({"effect": effect_id.0, "clamp": on}));
-    }
-
     // Auto or Invert with nothing to change would add an empty undo step
     let (mut params, merge) = if reset_all {
         let mut params = json!(LevelsCurve::default());
