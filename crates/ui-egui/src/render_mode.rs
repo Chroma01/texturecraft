@@ -620,7 +620,7 @@ fn announce_cpu_failure(app: &mut TextureCraftApp, ctx: &egui::Context) {
 
 /// The CPU failure `error` as the card's status line words it.
 fn cpu_failure_text(error: &str) -> String {
-    trf("CPU render failed: {error}", &[("error", error)])
+    trf("CPU render failed: {error}", &[("error", &error)])
 }
 
 /// Records a CPU render failure for the render of `render_key` with the post effects it resolved: the render stops and

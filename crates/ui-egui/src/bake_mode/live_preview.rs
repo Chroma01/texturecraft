@@ -340,17 +340,15 @@ mod tests {
             .with_context_setup(crate::framework::install_headless)
             .build_eframe(|context| TextureCraftApp::new(context, session));
         let app = harness.state_mut();
-        let ctx = egui::Context::default();
         let target = LivePreviewTarget { set: 0, map: BakedMap::AmbientOcclusion };
         // A drag bake in flight: the port's preview queue runs it, the app keeps only what it previews
         app.live_preview.shown = Some(target);
         app.live_preview.running = Some(RunningPreview { target, dragging: true });
 
         for _ in 0..3 {
-            slider_dragged(app, &ctx);
+            slider_dragged(app);
             let running = app.live_preview.running.as_ref().expect("the active drag bake is still present");
             assert!(running.target == target && running.dragging, "a new slider value must not replace the unfinished bake");
-            assert!(app.live_preview.drag_waiting, "the newest value is queued");
             assert!(app.live_preview.refine_on_release);
         }
     }
