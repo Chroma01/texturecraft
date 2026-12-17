@@ -29,11 +29,18 @@ fn open_settings(h: &mut Harness<'_, TextureCraftApp>) {
     h.run_steps(4);
 }
 
+/// The control labelled `label`. A check box row's field is a group named after the row too, and its words a label
+/// node; the control is the node that takes the click.
+fn control<'a>(h: &'a Harness<'_, TextureCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.query_by(|node| !matches!(node.role(), Role::Group | Role::Label) && node.label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("no control labelled {label}"))
+}
+
 /// Scroll the page to the widget labelled `label`, then click it.
 fn click(h: &mut Harness<'_, TextureCraftApp>, label: &str) {
-    h.get_by_label(label).scroll_to_me();
+    control(h, label).scroll_to_me();
     h.run_steps(3);
-    h.get_by_label(label).click();
+    control(h, label).click();
     h.run_steps(4);
 }
 
@@ -44,7 +51,7 @@ fn open_page(h: &mut Harness<'_, TextureCraftApp>, name: &str) {
 }
 
 fn toggled(h: &Harness<'_, TextureCraftApp>, label: &str) -> bool {
-    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    control(h, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 /// The text field labelled `label`, focused and given `text`.
@@ -209,9 +216,10 @@ fn cancel_drops_the_changes_and_ok_applies_and_keeps_them() {
     h.get_by_role_and_label(Role::SpinButton, "Max CPU threads for work").set_value_accesskit(1.0);
     h.get_by_role_and_label(Role::SpinButton, "Max project size on open").set_value_accesskit(12.0);
     h.run_steps(2);
-    h.query_all_by_label("Inverse direction").next().unwrap().scroll_to_me();
+    // Two check boxes say "Inverse direction" (each in a field group of that name); the first is zoom's
+    h.query_all_by(|node| node.role() == Role::CheckBox && node.label().as_deref() == Some("Inverse direction")).next().unwrap().scroll_to_me();
     h.run_steps(3);
-    h.query_all_by_label("Inverse direction").next().unwrap().click();
+    h.query_all_by(|node| node.role() == Role::CheckBox && node.label().as_deref() == Some("Inverse direction")).next().unwrap().click();
     h.run_steps(2);
     click(&mut h, "Show world axes");
     click(&mut h, "OK");
@@ -387,7 +395,7 @@ fn gpu_raytracing_is_on_and_checkable_with_a_gpu_and_off_and_disabled_without() 
     open_settings(&mut h);
     let supported = texturecraft_render::gpu_bake::raytracing_available();
 
-    let check = h.get_by_label("Enable GPU raytracing");
+    let check = h.get_by_role_and_label(Role::CheckBox, "Enable GPU raytracing");
     assert_eq!(!check.accesskit_node().is_disabled(), supported, "it can be changed exactly when there is a GPU");
     assert_eq!(toggled(&h, "Enable GPU raytracing"), supported, "it is on exactly when there is a GPU");
     assert_eq!(h.query_by_label(GPU_RAYTRACING_UNAVAILABLE).is_some(), !supported, "the note shows with no GPU and only then");
