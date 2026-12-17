@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use craft::behavior::{EditEvent, IconId, Mixed, Selection, SelectionChange, keyed};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
@@ -15,6 +17,7 @@ use serde_json::{Value, json};
 use texturecraft_engine::ViewMode;
 use texturecraft_engine::core::{BakeSettings, BakeSyncGroup, BakedMap};
 
+use super::bake_map_checks::BakeMapChecks;
 use super::set_picker;
 use super::set_picker_purpose::SetPickerPurpose;
 use crate::TextureCraftApp;
@@ -49,16 +52,23 @@ enum MapAction {
 }
 
 /// The Common Settings button (with the sync toggle when there are several texture sets), Check All with the list menu, and one row per map.
-/// Returns the merge flag of each edit step of the pass, in order, which `edit_settings` sends as one `bake.settings` each.
-pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, settings: &mut BakeSettings) -> Vec<bool> {
+/// The checks show and edit `checks`, over the Shift range `range` when there is one. Returns the merge flag of each
+/// edit step of the pass, in order, which `edit_settings` sends as one `bake.settings` each.
+pub(super) fn show(
+    app: &mut TextureCraftApp,
+    ui: &mut Ui,
+    settings: &BakeSettings,
+    checks: &mut BakeMapChecks,
+    range: Option<&RangeInclusive<usize>>,
+) -> Vec<bool> {
     let mut steps = Vec::new();
     let several_sets = app.session.doc.project.texture_sets.len() > 1;
-    header(app, ui, settings, several_sets);
+    header(app, ui, settings, several_sets, range);
     let mut actions = Vec::new();
-    check_all_row(ui, settings, several_sets, &mut steps, &mut actions);
-    map_list(app, ui, settings, several_sets, &mut steps, &mut actions);
+    check_all_row(ui, checks, several_sets, &mut steps, &mut actions);
+    map_list(app, ui, settings, checks, several_sets, &mut steps, &mut actions);
     for action in actions {
-        apply_action(app, settings, action, &mut steps);
+        apply_action(app, &ui.ctx().clone(), checks, action, &mut steps, range);
     }
     steps
 }
@@ -69,7 +79,7 @@ fn glyph(name: &'static str) -> IconSpec<'static> {
 }
 
 /// The header row: Common Settings, the common sync toggle, the presets.
-fn header(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, several_sets: bool) {
+fn header(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, several_sets: bool, range: Option<&RangeInclusive<usize>>) {
     let shares = settings.sync.shares(BakeSyncGroup::Common);
     Row::new().show(ui, |ui, _| {
         if Button::new(tr("Common Settings")).icon(IconId::new("gear")).show(ui).clicks > 0 {
@@ -82,23 +92,25 @@ fn header(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, sever
                 .icon_only()
                 .show(ui);
             if sync.clicks > 0 {
-                set_picker::open(app, SetPickerPurpose::Sync(BakeSyncGroup::Common));
+                set_picker::open(app, &ui.ctx().clone(), SetPickerPurpose::Sync(BakeSyncGroup::Common));
             }
         }
         let opener = IconButton::new(IconId::new("sliders_horizontal")).label(tr("Presets")).show(ui);
         if opener.clicks > 0 {
             app.ui.bake_presets_open = !app.ui.bake_presets_open;
         }
-        presets(app, ui, settings, &opener);
+        presets(app, ui, settings, &opener, range);
     });
 }
 
-/// The presets popover: save the active set's settings under a name, load or delete a saved one, copy to all sets.
-fn presets(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, opener: &egui::Response) {
+/// The presets popover: save the active set's settings under a name, load a saved one into the selected sets (the
+/// Shift range, else the active set) or delete it, copy to all sets.
+fn presets(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, opener: &egui::Response, range: Option<&RangeInclusive<usize>>) {
     let mut save = false;
     let mut load: Option<usize> = None;
     let mut delete: Option<usize> = None;
     let mut apply_all = false;
+    let load_hint = if range.is_some() { tr("Load this preset into the selected texture sets") } else { tr("Load this preset into the active texture set") };
     let presets = &app.ui.bake_presets;
     let name = &mut app.ui.bake_preset_name;
     Popover::new(tr("Mesh Map Bakers Presets"), Bind::bound(&mut app.ui.bake_presets_open)).opened_by(opener).show(ui, |ui, _| {
@@ -120,7 +132,7 @@ fn presets(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, open
             .natural_height(true)
             .show_items(ui, &source, &mut |index, _| {
                 let preset = &presets[*index];
-                ListRow::new(preset.name.clone()).tooltip(tr("Load this preset into the active texture set")).trailing_part(
+                ListRow::new(preset.name.clone()).tooltip(load_hint).trailing_part(
                     DELETE,
                     TrailingFace::Icon(glyph("trash")),
                     trf("Delete preset {name}", &[("name", &preset.name)]),
@@ -153,7 +165,8 @@ fn presets(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, open
         app.ui.delete_bake_preset(&preset);
     }
     if let Some(preset) = load.and_then(|index| app.ui.bake_presets.get(index)).map(|preset| preset.settings.clone()) {
-        app.run("bake.settings", crate::bake_presets::apply_params(json!(app.session.ts()), &preset));
+        // A range takes the preset as it is; each set keeps its inclusion and sync
+        super::run_settings(app, range, None, crate::bake_presets::apply_params(json!(app.session.ts()), &preset));
         app.ui.bake_presets_open = false;
     }
     if apply_all {
@@ -162,20 +175,23 @@ fn presets(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, open
     }
 }
 
-/// Check All (mixed while only some maps are checked; a click checks them all, or unchecks them when all are) with the ≡ menu beside it
-fn check_all_row(ui: &mut Ui, settings: &mut BakeSettings, several_sets: bool, steps: &mut Vec<bool>, actions: &mut Vec<MapAction>) {
-    let enabled_count = BakedMap::ALL.into_iter().filter(|map| settings.maps.is_enabled(*map)).count();
-    let shown = match enabled_count {
-        0 => Mixed::Same(false),
-        count if count == BakedMap::ALL.len() => Mixed::Same(true),
-        _ => Mixed::Mixed,
+/// Check All (mixed while only some maps are checked, or a map is checked in only some selected sets; a click checks
+/// them all, or unchecks them when all are) with the ≡ menu beside it
+fn check_all_row(ui: &mut Ui, checks: &mut BakeMapChecks, several_sets: bool, steps: &mut Vec<bool>, actions: &mut Vec<MapAction>) {
+    let all = |on| BakedMap::ALL.into_iter().all(|map| checks.state(map) == Some(on));
+    let shown = if all(true) {
+        Mixed::Same(true)
+    } else if all(false) {
+        Mixed::Same(false)
+    } else {
+        Mixed::Mixed
     };
     Row::new().show(ui, |ui, _| {
         let check = Checkbox::new(Bind::given(shown)).label(tr("Check All")).show(ui);
         let events: Vec<EditEvent<bool>> = check.events.iter().cloned().collect();
         // PLAN: assumed `crate::edit_merge::merged` (ct.A1, controls-w9)
         for (all, merge) in crate::edit_merge::merged(ui.ctx(), &events) {
-            BakedMap::ALL.into_iter().for_each(|map| settings.maps.set_enabled(map, all));
+            checks.set_all(all);
             steps.push(merge);
         }
 
@@ -216,31 +232,46 @@ fn map_entries(map: BakedMap, several_sets: bool) -> Vec<Entry<MapAction>> {
 }
 
 /// Runs what a picked menu entry does
-fn apply_action(app: &mut TextureCraftApp, settings: &mut BakeSettings, action: MapAction, steps: &mut Vec<bool>) {
+fn apply_action(
+    app: &mut TextureCraftApp,
+    ctx: &egui::Context,
+    checks: &mut BakeMapChecks,
+    action: MapAction,
+    steps: &mut Vec<bool>,
+    range: Option<&RangeInclusive<usize>>,
+) {
     match action {
         MapAction::CheckAll => {
-            BakedMap::ALL.into_iter().for_each(|map| settings.maps.set_enabled(map, true));
+            checks.set_all(true);
             steps.push(false);
         }
         MapAction::UncheckAll => {
-            BakedMap::ALL.into_iter().for_each(|map| settings.maps.set_enabled(map, false));
+            checks.set_all(false);
             steps.push(false);
         }
+        // Each selected set flips its own checks, so mixed checks stay mixed
         MapAction::Invert => {
-            BakedMap::ALL.into_iter().for_each(|map| settings.maps.set_enabled(map, !settings.maps.is_enabled(map)));
-            steps.push(false);
+            super::run_settings(app, range, None, json!({ "invertMaps": true }));
         }
-        MapAction::Copy { what, map, more: true } => set_picker::open(app, SetPickerPurpose::Copy { what, map }),
+        MapAction::Copy { what, map, more: true } => set_picker::open(app, ctx, SetPickerPurpose::Copy { what, map }),
         MapAction::Copy { what, map, more: false } => {
             let from = app.session.ts();
             app.run("bake.copy", json!({ "what": what, "map": map.map(BakedMap::id), "from": from, "ts": "all" }));
         }
-        MapAction::Sync(group) => set_picker::open(app, SetPickerPurpose::Sync(group)),
+        MapAction::Sync(group) => set_picker::open(app, ctx, SetPickerPurpose::Sync(group)),
     }
 }
 
 /// One row per map: the toggle includes it in the bake, a click selects it, the hover parts sync, auto-rebake, bake and show it
-fn map_list(app: &mut TextureCraftApp, ui: &mut Ui, settings: &mut BakeSettings, several_sets: bool, steps: &mut Vec<bool>, actions: &mut Vec<MapAction>) {
+fn map_list(
+    app: &mut TextureCraftApp,
+    ui: &mut Ui,
+    settings: &BakeSettings,
+    checks: &mut BakeMapChecks,
+    several_sets: bool,
+    steps: &mut Vec<bool>,
+    actions: &mut Vec<MapAction>,
+) {
     let texture_set = app.session.ts();
     let selected = super::selected_map(app.ui.selected_baked_map, settings);
     let out_of_date = app.session.out_of_date_maps(texture_set);
@@ -253,9 +284,9 @@ fn map_list(app: &mut TextureCraftApp, ui: &mut Ui, settings: &mut BakeSettings,
     let out = {
         let session = &app.session;
         let thumbnails = &app.bake_map_thumbnails;
-        let settings = &*settings;
-        // The include column flips from what the source says is on
-        let source = keyed(&maps[..], |map| *map).with_toggled(move |map, _| settings.maps.is_enabled(*map));
+        let shown = &*checks;
+        // The include column flips from what the source says is on; a mixed check turns on
+        let source = keyed(&maps[..], |map| *map).with_toggled(move |map, _| shown.state(*map) == Some(true));
         // One row per map, a short fixed list: it scrolls with the header and Check All above it
         List::<BakedMap>::new(tr("Mesh Map Bakers"))
             .columns(columns)
@@ -268,7 +299,7 @@ fn map_list(app: &mut TextureCraftApp, ui: &mut Ui, settings: &mut BakeSettings,
                 let mut row = ListRow::new(name)
                     .cells(icx.cells())
                     .toggle(
-                        ToggleCell::check(INCLUDE, ToggleState::of(settings.maps.is_enabled(map)), trf("Include {map}", &[("map", &name)]))
+                        ToggleCell::check(INCLUDE, shown.state(map).map_or(ToggleState::Mixed, ToggleState::of), trf("Include {map}", &[("map", &name)]))
                             .tooltip(tr("Include in Bake")),
                     )
                     .thumb(ThumbSize::Small, move |cx, rect| {
@@ -316,7 +347,7 @@ fn map_list(app: &mut TextureCraftApp, ui: &mut Ui, settings: &mut BakeSettings,
             CollectionEvent::Picked { key, .. } => select_map(app, key),
             CollectionEvent::Item(map, RowEvent::Trailing { part, .. }) => {
                 if part == SYNC {
-                    set_picker::open(app, SetPickerPurpose::Sync(BakeSyncGroup::Map(map)));
+                    set_picker::open(app, &ui.ctx().clone(), SetPickerPurpose::Sync(BakeSyncGroup::Map(map)));
                 } else if part == AUTO {
                     let selection = if auto_rebake == Some(map) { Value::Null } else { json!(map.id()) };
                     app.run("bake.autoRebake", json!({ "ts": texture_set, "map": selection }));
@@ -332,7 +363,7 @@ fn map_list(app: &mut TextureCraftApp, ui: &mut Ui, settings: &mut BakeSettings,
     }
     // PLAN: assumed `crate::edit_merge::merged` (ct.A1, controls-w9)
     for (edit, merge) in crate::edit_merge::merged(ui.ctx(), &toggles) {
-        settings.maps.set_enabled(edit.key, edit.on);
+        checks.set(edit.key, edit.on);
         steps.push(merge);
     }
 

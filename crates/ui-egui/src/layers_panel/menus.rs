@@ -231,8 +231,8 @@ fn separator() -> MenuRow<String> {
 /// A row that runs `value`, showing the shortcut of `keys` when it has one.
 fn item(app: &TextureCraftApp, label: &'static str, value: &str, keys: Option<&str>, enabled: bool, checked: bool) -> MenuRow<String> {
     let entry = Entry::new(value.to_string(), tr(label)).enabled(enabled).checked(checked);
-    match keys.and_then(|id| crate::keymap::shortcut_of(&app.ui.keymap, id)) {
-        Some(shortcut) => MenuRow::Shortcut(entry, shortcut.to_owned().into()),
+    match keys.and_then(|id| app.bindings.hint(id)) {
+        Some(shortcut) => MenuRow::Shortcut(entry, shortcut.into_owned().into()),
         None => MenuRow::Entry(entry),
     }
 }

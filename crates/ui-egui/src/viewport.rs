@@ -25,8 +25,8 @@ use sync::set_highlight;
 pub(crate) use layout::central;
 pub use layout::{VIEW_2D, VIEW_3D};
 pub(crate) use material_priority::MaterialPriority;
-pub(crate) use navigate::{DRAG_ZOOM_PER_POINT, ORBIT_RADIANS_PER_POINT};
-pub(crate) use paint_tool::{CLONE_SOURCE_KEY, PICK_LAYER_KEY, STENCIL_KEY, ViewportToolState, takes_before_gizmo};
+pub(crate) use navigate::{DRAG_ZOOM_PER_POINT, ORBIT_RADIANS_PER_POINT, chord as navigation_chord};
+pub(crate) use paint_tool::{Held, ViewportToolState, takes_before_gizmo};
 pub(crate) use stencil::stencil_applies;
 pub(crate) use view_3d::{orbit, project, view_ray};
 

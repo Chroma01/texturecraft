@@ -105,7 +105,7 @@ fn escape_mid_drag_puts_the_decal_frame_back_and_a_blur_keeps_the_drag() {
     let steps = h.state().session.history_labels().len();
     key(&mut h, Key::Z, Modifiers::COMMAND);
     assert_ne!(projection(&h, layer), half_dragged, "Undo never lands on the half-dragged frame");
-    key(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    key(&mut h, Key::Y, Modifiers::COMMAND);
     assert_eq!(h.state().session.history_labels().len(), steps);
     assert_eq!(projection(&h, layer), start);
 

@@ -441,6 +441,7 @@ fn refresh_draft_preferences(draft: &mut Prefs, previous: &Prefs, current: &Pref
         rotation_speed,
         zoom_speed,
         zoom_inverse,
+        zoom_axis,
         wheel_speed,
         wheel_inverse,
         gpu_raytracing,
@@ -820,7 +821,7 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
                 .iter()
                 .filter(|item| item.label != "-")
                 .map(|item| json!({
-                    "menu": item.menu, "submenu": item.sub, "label": item.label, "id": item.id, "shortcut": crate::keymap::shortcut_of(&app.ui.keymap, item.id),
+                    "menu": item.menu, "submenu": item.sub, "label": item.label, "id": item.id, "shortcut": crate::keymap::shortcut_of_for(&app.ui.keymap, item.id, craft::keymap::egui::platform(ctx)),
                     "implemented": crate::menus::implemented(item.id), "enabled": crate::menus::enabled(app, item.id),
                     "checked": crate::menus::checked(app, item.id),
                 }))

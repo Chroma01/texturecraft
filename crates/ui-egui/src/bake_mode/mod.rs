@@ -2,8 +2,11 @@
 
 pub(crate) mod bake_bar; // PLAN: bake_bar.rs is written by bake-w2; the furniture reaches `bar`, `status`, `warnings_line` and `card` through this line
 pub(crate) mod bake_checks;
+mod bake_map_checks;
 mod bake_paint_brush;
 mod bake_paint_tool;
+mod bake_set_selection;
+mod bake_setting_edits;
 pub(crate) mod bake_visualization_panel;
 mod bake_visualization_toggles;
 mod common_settings;
@@ -13,6 +16,7 @@ mod map_preview_fold;
 mod preview_input;
 mod running_preview;
 pub use bake_paint_brush::BakePaintBrush;
+pub(crate) use bake_set_selection::BakeSetSelection;
 pub(crate) use live_preview::LivePreview;
 // PLAN: assumed `pub(crate) struct BakeStroke` in viewport-w10's bake_paint_tool.rs (decision 44: bake-w4 re-exports it)
 pub(crate) use bake_paint_tool::{BakePaintMap, BakePaintTool, BakeStroke};
@@ -27,9 +31,12 @@ mod set_picker_purpose;
 mod set_picker_row;
 
 use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::RangeInclusive;
 
-use craft::behavior::{EditEvent, EditEvents, IconId, Value as EditValue};
+use bake_map_checks::BakeMapChecks;
+use bake_setting_edits::BakeSettingEdits;
+use craft::behavior::{EditEvent, EditEvents, IconId, Mixed, Value as EditValue};
 use craft::ui::bars::BreadcrumbBar;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
@@ -40,6 +47,7 @@ use craft::ui::pickers::Select;
 use craft::ui::sections::{GroupBox, Panel};
 use craft::ui::text::TextField;
 use egui::Ui;
+use serde::Serialize;
 use serde_json::{Value, json};
 use texturecraft_engine::Session;
 use texturecraft_engine::bake::settings_patch;
@@ -73,11 +81,82 @@ pub(super) struct Edits {
     gesture: Gesture,
     /// While set, rows are disabled; the inner text is the reason their tooltip gives
     grey: Option<Option<&'static str>>,
+    /// The texture sets a Shift pick selected besides the active one, if any
+    selection: Option<RangeInclusive<usize>>,
+    /// The other selected sets' settings and the fields edited explicitly for them
+    explicit: BakeSettingEdits,
+    /// Where the fields of the controls drawn now sit in the settings patch (`maps.ao.parameters`); empty for whole settings
+    prefix: String,
+    /// The selection the fields edit: when it changes, a value typed and not yet committed is discarded, so it never
+    /// reaches the sets selected after it
+    target: u64,
 }
 
 impl Edits {
-    fn new(ctx: egui::Context) -> Self {
-        Edits { ctx, merges: Vec::new(), gesture: Gesture::default(), grey: None }
+    fn new(ctx: egui::Context, selection: Option<RangeInclusive<usize>>, target: u64) -> Self {
+        Edits {
+            ctx,
+            merges: Vec::new(),
+            gesture: Gesture::default(),
+            grey: None,
+            selection,
+            explicit: BakeSettingEdits::default(),
+            prefix: String::new(),
+            target,
+        }
+    }
+
+    /// The Shift range of texture sets the edits go to, when there is one
+    pub(super) fn selection(&self) -> Option<&RangeInclusive<usize>> {
+        self.selection.as_ref()
+    }
+
+    /// Keeps `model` of each other selected set, so fields can show where the sets differ
+    pub(super) fn capture_other_sets(&mut self, session: &Session, model: impl FnMut(&BakeSettings) -> Value) {
+        self.explicit.capture_other_sets(session, self.selection.as_ref(), model);
+    }
+
+    /// Whether the edits reach other texture sets than the active one
+    pub(super) fn in_range(&self) -> bool {
+        self.explicit.in_range()
+    }
+
+    /// Runs `body` with its fields placed under `prefix` in the settings patch
+    pub(super) fn prefixed<R>(&mut self, prefix: String, body: impl FnOnce(&mut Self) -> R) -> R {
+        let before = std::mem::replace(&mut self.prefix, prefix);
+        let result = body(self);
+        self.prefix = before;
+        result
+    }
+
+    /// Whether another selected set holds something else than `value` at `field`
+    pub(super) fn is_mixed(&self, field: &str, value: impl Serialize) -> bool {
+        self.explicit.is_mixed(field, value)
+    }
+
+    /// Whether `differs` holds for another selected set's value at `field`
+    pub(super) fn any_other(&self, field: &str, differs: impl Fn(&Value) -> bool) -> bool {
+        self.explicit.any_other(field, differs)
+    }
+
+    /// Sends `value` to every selected set, even those that already hold the active set's value
+    pub(super) fn set(&mut self, field: &str, value: impl Serialize) {
+        self.explicit.set(&self.prefix, field, value);
+    }
+
+    /// The Position map's mode was picked: each selected set keeps its own axis or takes X
+    pub(super) fn set_position_mode(&mut self, one_axis: bool) {
+        self.explicit.position_one_axis = Some(one_axis);
+    }
+
+    /// The output size lock was toggled: each selected set's height follows its width or keeps its own value
+    pub(super) fn set_output_size_linked(&mut self, linked: bool) {
+        self.explicit.output_size_linked = Some(linked);
+    }
+
+    /// `value` as a field shows it: mixed while the selected sets differ at `field`
+    fn shown<T: Clone + Serialize>(&self, field: &str, value: &T) -> Mixed<T> {
+        if self.is_mixed(field, value) { Mixed::Mixed } else { Mixed::Same(value.clone()) }
     }
 
     /// Takes the value of `events` the pass ends with, noting its merge flags and gesture kinds
@@ -127,23 +206,49 @@ impl Edits {
         }
     }
 
-    /// A drop-down over `options`; whether the pick changed `value`
-    pub(super) fn choice<T: EditValue>(&mut self, ui: &mut Ui, label: &'static str, value: &mut T, options: &[(T, &'static str)]) -> bool {
+    /// The setting at `field` as a drop-down over `options`; whether a pick set `value`
+    pub(super) fn choice<T: EditValue + Serialize>(
+        &mut self,
+        ui: &mut Ui,
+        field: &str,
+        label: &'static str,
+        value: &mut T,
+        options: &[(T, &'static str)],
+    ) -> bool {
+        let shown = self.shown(field, &*value);
+        if !self.pick(ui, label, shown, value, options) {
+            return false;
+        }
+        self.set(field, value.clone());
+        true
+    }
+
+    /// A drop-down over `options` showing `shown`; whether a pick set `value`
+    pub(super) fn pick<T: EditValue>(&mut self, ui: &mut Ui, label: &'static str, shown: Mixed<T>, value: &mut T, options: &[(T, &'static str)]) -> bool {
         let entries: Vec<Entry<T>> = options.iter().map(|(option, name)| Entry::new(option.clone(), *name)).collect();
-        let events = self.dress(Select::new(label, Bind::given(value.clone()), &entries)).show(ui).events;
+        let events = self.dress(Select::new(label, Bind::given(shown), &entries)).show(ui).events;
         self.take(&events, value)
     }
 
-    /// A check box; whether the click changed `value`
-    pub(super) fn check(&mut self, ui: &mut Ui, label: &'static str, value: &mut bool) -> bool {
-        let events = self.dress(Checkbox::new(Bind::given(*value)).label(label)).show(ui).events;
-        self.take(&events, value)
+    /// The setting at `field` as a check box; whether the click set `value`. A mixed box turns on
+    pub(super) fn check(&mut self, ui: &mut Ui, field: &str, label: &'static str, value: &mut bool) -> bool {
+        let shown = self.shown(field, &*value);
+        let events = self.dress(Checkbox::new(Bind::given(shown)).label(label)).show(ui).events;
+        if !self.take(&events, value) {
+            return false;
+        }
+        self.set(field, *value);
+        true
     }
 
-    /// A text field; whether an edit changed `value`
-    pub(super) fn text(&mut self, ui: &mut Ui, label: &'static str, value: &mut String) -> bool {
-        let events = self.dress(TextField::new(label, Bind::given(value.clone()))).show(ui).events;
-        self.take(&events, value)
+    /// The setting at `field` as a text field; whether an edit set `value`
+    pub(super) fn text(&mut self, ui: &mut Ui, field: &str, label: &'static str, value: &mut String) -> bool {
+        let events = self.dress(TextField::new(label, Bind::given(value.clone())).edit_target(self.target)).show(ui).events;
+        if !self.take(&events, value) {
+            return false;
+        }
+        self.set(field, value.clone());
+        true
     }
 
     /// A chain toggle; whether the click changed `linked`
@@ -153,47 +258,53 @@ impl Edits {
         self.take(&events, linked)
     }
 
-    /// A slider with a number field over `range`, which widens to hold `value`; `decimals` is also its step
+    /// A slider with a number field over `range`, which widens to hold a shown value outside it; `decimals` is also its step
     pub(super) fn slider(
         &self,
         ui: &mut Ui,
         label: &'static str,
-        value: f64,
+        shown: Mixed<f64>,
         range: RangeInclusive<f64>,
         decimals: usize,
         round_trip_f32: bool,
     ) -> EditEvents<f64> {
-        let (first, last) = (*range.start(), *range.end());
-        let track = first.min(last).min(value)..=first.max(last).max(value);
+        let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+        let track = match &shown {
+            Mixed::Same(value) => low.min(*value)..=high.max(*value),
+            Mixed::Mixed => low..=high,
+        };
         let step = 10f64.powi(-i32::try_from(decimals).unwrap_or(0));
-        let field = SliderField::new(label, Bind::given(value), track).step(step).field_decimals(FieldDecimals::Fixed(decimals)).round_trip_f32(round_trip_f32);
+        let field = SliderField::new(label, Bind::given(shown), track)
+            .step(step)
+            .field_decimals(FieldDecimals::Fixed(decimals))
+            .round_trip_f32(round_trip_f32)
+            // The app applies the value rounded to the field's decimals: the drag emits that value itself, so the
+            // bound value matches what was emitted (an f32 field's step is not a track grid on its own)
+            .pointer_model_step(step)
+            .edit_target(self.target);
         self.dress(field).show(ui).edit.events
     }
 
-    /// A decimal setting; whether the edit changed `value`
-    pub(super) fn number(&mut self, ui: &mut Ui, label: &'static str, value: &mut f32, range: RangeInclusive<f32>, decimals: usize) -> bool {
-        let range = f64::from(*range.start())..=f64::from(*range.end());
-        let events = self.slider(ui, label, f64::from(*value), range, decimals, true);
-        match self.record(&events) {
-            Some(picked) => {
-                *value = picked as f32;
-                true
-            }
-            None => false,
-        }
+    /// The decimal setting at `field`; whether an edit set `value`, rounded to `decimals` and kept in `range`
+    pub(super) fn number(&mut self, ui: &mut Ui, field: &str, label: &'static str, value: &mut f32, range: RangeInclusive<f32>, decimals: usize) -> bool {
+        let track = f64::from(*range.start())..=f64::from(*range.end());
+        let shown = if self.is_mixed(field, *value) { Mixed::Mixed } else { Mixed::Same(f64::from(*value)) };
+        let events = self.slider(ui, label, shown, track.clone(), decimals, true);
+        let Some(picked) = self.record(&events) else { return false };
+        *value = kept(picked, &track, decimals) as f32;
+        self.set(field, *value);
+        true
     }
 
-    /// A whole-number setting; whether the edit changed `value`
-    pub(super) fn integer(&mut self, ui: &mut Ui, label: &'static str, value: &mut u32, range: RangeInclusive<u32>) -> bool {
-        let range = f64::from(*range.start())..=f64::from(*range.end());
-        let events = self.slider(ui, label, f64::from(*value), range, 0, false);
-        match self.record(&events) {
-            Some(picked) => {
-                *value = picked.round().max(0.0) as u32;
-                true
-            }
-            None => false,
-        }
+    /// The whole-number setting at `field`; whether an edit set `value`, kept in `range`
+    pub(super) fn integer(&mut self, ui: &mut Ui, field: &str, label: &'static str, value: &mut u32, range: RangeInclusive<u32>) -> bool {
+        let track = f64::from(*range.start())..=f64::from(*range.end());
+        let shown = if self.is_mixed(field, *value) { Mixed::Mixed } else { Mixed::Same(f64::from(*value)) };
+        let events = self.slider(ui, label, shown, track.clone(), 0, false);
+        let Some(picked) = self.record(&events) else { return false };
+        *value = kept(picked, &track, 0) as u32;
+        self.set(field, *value);
+        true
     }
 
     fn take<T: EditValue>(&mut self, events: &EditEvents<T>, value: &mut T) -> bool {
@@ -207,6 +318,14 @@ impl Edits {
     }
 }
 
+/// `value` rounded to `decimals` places and kept in `range`, as a control's edits are, typed or dragged; unlike
+/// `clamp`, a reversed or NaN range never panics
+fn kept(value: f64, range: &RangeInclusive<f64>, decimals: usize) -> f64 {
+    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
+    let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+    ((value * scale).round() / scale).max(low).min(high)
+}
+
 /// A crumb of the Mesh Map Settings strip: a texture set or a map
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Crumb {
@@ -216,10 +335,13 @@ enum Crumb {
 
 /// The Mesh Map Bakers panel: which maps bake and which one Mesh Map Settings shows
 pub fn mesh_map_bakers_panel(app: &mut TextureCraftApp, ui: &mut Ui) {
-    let texture_set = json!(app.session.ts());
-    edit_settings(app, ui, tr("Mesh Map Bakers"), texture_set, None, |app, ui, settings, edits| {
-        edits.flags(mesh_map_bakers::show(app, ui, settings));
-        None
+    // Kept across body runs, as the settings are, so a rerun of the pass keeps the checks the first run edited
+    let mut checks: Option<BakeMapChecks> = None;
+    edit_settings(app, ui, tr("Mesh Map Bakers"), None, None, |app, ui, settings, edits| {
+        let selection = edits.selection().cloned();
+        let checks = checks.get_or_insert_with(|| BakeMapChecks::new(&app.session, settings, selection.as_ref()));
+        edits.flags(mesh_map_bakers::show(app, ui, settings, checks, selection.as_ref()));
+        checks.patch()
     });
 }
 
@@ -230,7 +352,6 @@ pub fn mesh_map_settings_panel(app: &mut TextureCraftApp, ui: &mut Ui) {
     let selected = selected_map(app.ui.selected_baked_map, &texture_set.bake);
     let active = app.session.ts();
     let names: Vec<String> = app.session.doc.project.texture_sets.iter().map(|set| set.name.clone()).collect();
-    let texture_sets = json!(app.session.doc.project.bake_synced_sets(active, BakeSyncGroup::Map(selected)));
 
     let crumbs = [
         Entry::new(Crumb::Set(active), names.get(active).cloned().unwrap_or_default()),
@@ -255,7 +376,10 @@ pub fn mesh_map_settings_panel(app: &mut TextureCraftApp, ui: &mut Ui) {
             }
         });
     };
-    let gesture = edit_settings(app, ui, tr("Mesh Map Settings"), texture_sets, Some(&mut strip), |_, ui, settings, edits| {
+    let gesture = edit_settings(app, ui, tr("Mesh Map Settings"), Some(BakeSyncGroup::Map(selected)), Some(&mut strip), |app, ui, settings, edits| {
+        if has_parameters {
+            edits.capture_other_sets(&app.session, |settings| settings.maps.parameters_json(selected));
+        }
         map_settings::show(ui, edits, selected, &mut settings.maps, restore.replace(false))
     });
 
@@ -283,8 +407,17 @@ pub(crate) fn poll_live_preview(app: &mut TextureCraftApp) {
 
 /// The Common Settings panel: output, high poly, cage and skew settings
 pub fn common_settings_panel(app: &mut TextureCraftApp, ui: &mut Ui) {
-    let texture_sets = json!(app.session.doc.project.bake_synced_sets(app.session.ts(), BakeSyncGroup::Common));
-    edit_settings(app, ui, tr("Bake Settings"), texture_sets, None, |app, ui, settings, edits| common_settings::show(app, ui, edits, settings));
+    edit_settings(app, ui, tr("Bake Settings"), Some(BakeSyncGroup::Common), None, |app, ui, settings, edits| {
+        edits.capture_other_sets(&app.session, common_settings::model);
+        common_settings::show(app, ui, edits, settings)
+    });
+}
+
+/// What the settings fields edit: the project, its mesh, its sets, the active set and the Shift range
+fn draft_target(session: &Session, selection: Option<&RangeInclusive<usize>>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (session.project_id, session.mesh_id, session.set_count(), session.ts(), selection).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The map whose settings show: the chosen one, else the first enabled map, else Normal
@@ -295,23 +428,26 @@ pub(super) fn selected_map(selection: Option<BakedMap>, settings: &BakeSettings)
 /// The strip a settings panel draws above its sections (the Mesh Map Settings crumbs)
 type SettingsStrip<'a> = &'a mut dyn FnMut(&mut Ui, &mut BodyCx<'_>);
 
-/// Send changed fields and explicitly reset sections through the same undoable command. One drag is one undo step:
-/// the command's `merge` is on only when every value step of the pass continues an open gesture. Returns what the
-/// pass's controls did, for the live-preview hand-off.
+/// Send changed fields and explicitly reset sections through the same undoable command, to the Shift range when there
+/// is one, else to `sync_group`'s sets (or the active set without one). One drag is one undo step: the command's
+/// `merge` is on only when every value step of the pass continues an open gesture. Returns what the pass's controls
+/// did, for the live-preview hand-off.
 fn edit_settings(
     app: &mut TextureCraftApp,
     ui: &mut Ui,
     title: &'static str,
-    texture_sets: Value,
+    sync_group: Option<BakeSyncGroup>,
     strip: Option<SettingsStrip<'_>>,
     mut contents: impl FnMut(&mut TextureCraftApp, &mut Ui, &mut BakeSettings, &mut Edits) -> Option<Value>,
 ) -> Gesture {
     let set_index = app.session.ts();
     let Some(before) = app.session.doc.project.texture_sets.get(set_index).map(|texture_set| texture_set.bake.clone()) else { return Gesture::default() };
+    let selection = BakeSetSelection::range(app.ui.texture_sets.bake_selection, &app.session);
 
     // Kept across body runs, so a rerun of the pass shows and extends what the first run edited
     let mut settings = before.clone();
-    let mut edits = Edits::new(ui.ctx().clone());
+    let target = draft_target(&app.session, selection.as_ref());
+    let mut edits = Edits::new(ui.ctx().clone(), selection.clone(), target);
     let mut reset: Option<Value> = None;
 
     let mut panel = Panel::new(title);
@@ -324,17 +460,40 @@ fn edit_settings(
         }
     });
 
-    if settings == before && reset.is_none() {
+    if settings == before && reset.is_none() && !edits.explicit.has_edits() {
         return edits.gesture;
     }
 
     let mut patch = settings_patch(&before, &settings);
+    let explicit = std::mem::take(&mut edits.explicit);
+    let (position_one_axis, output_size_linked) = (explicit.position_one_axis, explicit.output_size_linked);
+    explicit.apply(&mut patch);
     if let (Some(fields), Some(Value::Object(reset))) = (patch.as_object_mut(), reset) {
         fields.extend(reset);
     }
 
     // A reset or a key press has no value step: it opens its own undo step
     let merge = !edits.merges.is_empty() && edits.merges.iter().all(|merge| *merge);
-    app.run("bake.settings", json!({ "ts": texture_sets, "patch": patch, "merge": merge }));
+    let mut params = json!({ "patch": patch, "merge": merge });
+    if let Some(one_axis) = position_one_axis {
+        params["positionOneAxis"] = json!(one_axis);
+    }
+    if let Some(linked) = output_size_linked {
+        params["outputSizeLinked"] = json!(linked);
+    }
+    run_settings(app, selection.as_ref(), sync_group, params);
     edits.gesture
+}
+
+/// Runs `bake.settings` with `params`: a Shift range edits exactly its sets, overriding the panel's sync group, which
+/// otherwise names the sets; with neither the command edits the active set
+pub(super) fn run_settings(app: &mut TextureCraftApp, selection: Option<&RangeInclusive<usize>>, sync_group: Option<BakeSyncGroup>, mut params: Value) -> bool {
+    if let Some(range) = selection {
+        params["ts"] = Value::Array(range.clone().map(Value::from).collect());
+        params["exactTargets"] = Value::Bool(true);
+    } else if let Some(group) = sync_group {
+        params["ts"] = json!(app.session.doc.project.bake_synced_sets(app.session.ts(), group));
+    }
+
+    app.run("bake.settings", params).is_some()
 }

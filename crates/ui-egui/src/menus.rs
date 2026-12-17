@@ -17,6 +17,9 @@ use crate::TextureCraftApp;
 use crate::i18n::tr;
 use crate::state::{Mode, ViewLayout};
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod native;
+
 /// One catalog entry. `label == "-"` is a separator; `sub` names a submenu group; an empty `menu` is a command with no
 /// menu item, which a button or a panel scope runs.
 #[derive(Clone, Copy, Debug)]
@@ -73,11 +76,6 @@ pub const TEMPLATES_SCOPE: &str = "exportTemplates";
 const TOGGLE_PANELS: &str = "window.toggle_panels";
 /// Opens a recent project; its `path` parameter names it. Each Recent Projects row carries its own path.
 const RECENT_OPEN: &str = "ui.recent.open";
-/// `[` and `]`: shrink and grow the brush.
-const BRUSH_SIZE_DOWN: &str = "brush.sizeDown";
-const BRUSH_SIZE_UP: &str = "brush.sizeUp";
-/// The brush size changes by this factor per press of `[` or `]`, and per repeat while held.
-const BRUSH_SIZE_STEP: f32 = 1.15;
 /// The prefix of the Export window's commands.
 const EXPORT_COMMANDS: &str = "ui.export.";
 
@@ -94,10 +92,10 @@ pub const CATALOG: &[Item] = &[
     sep("File"),
     it("File", "Open Sample Project", "project.sample", None),
     sep("File"),
-    it("File", "Close", "file.close", Some("Ctrl+F4")),
+    it("File", "Close", "file.close", Some(texturecraft_engine::file_cmds::close_shortcut(cfg!(target_os = "macos")))),
     sep("File"),
     it("File", "Save", "file.save", Some("Ctrl+S")),
-    it("File", "Save As", "file.saveAs", Some("Ctrl+Shift+S")),
+    it("File", "Save As", "file.saveAs", None),
     sub("File", "More Save Options", "Save As Template", "ui.saveAsTemplate", None),
     sub("File", "More Save Options", "Save and Reduce File Size", "ui.saveReduced", None),
     sub("File", "More Save Options", "Save As Copy", "file.saveCopy", None),
@@ -107,11 +105,11 @@ pub const CATALOG: &[Item] = &[
     it("File", "Export Textures...", "ui.export", Some("Ctrl+Shift+E")),
     it("File", "Export Mesh...", "file.exportMesh", None),
     sep("File"),
-    it("File", "Quit", "ui.quit", Some("Ctrl+Q")),
+    it("File", "Quit", "ui.quit", Some(crate::keymap::quit_shortcut(cfg!(target_os = "macos")))),
     it("Edit", "Undo", "edit.undo", Some("Ctrl+Z")),
     it("Edit", "Redo", "edit.redo", Some("Ctrl+Y")),
     it("Edit", "Project Configuration", "ui.projectConfig", None),
-    it("Edit", "Reimport Mesh", "file.reimportMesh", Some("Ctrl+Shift+R")),
+    it("Edit", "Reimport Mesh", "file.reimportMesh", None),
     it("Edit", "Settings", "ui.settings", None),
     it("Mode", "Bake Mesh Maps", "ui.mode.bake", Some("F8")),
     it("Mode", "Painting", "ui.mode.paint", Some("F9")),
@@ -149,9 +147,9 @@ pub const CATALOG: &[Item] = &[
     sep("Viewport"),
     it("Viewport", "Show Entire Mesh/Path", "viewport.frame", Some("F")),
     sep("Viewport"),
-    it("Viewport", "Enable Quick Mask", "viewport.quickMask", Some("Y")),
-    it("Viewport", "Edit Quick Mask", "viewport.quickMask.edit", Some("U")),
-    it("Viewport", "Invert Quick Mask", "viewport.quickMask.invert", Some("Ctrl+Shift+I")),
+    it("Viewport", "Enable Quick Mask", "viewport.quickMask", None),
+    it("Viewport", "Edit Quick Mask", "viewport.quickMask.edit", None),
+    it("Viewport", "Invert Quick Mask", "viewport.quickMask.invert", Some("I")),
     it("Help", "Release Notes", "ui.help.releaseNotes", None),
     it("Help", "Documentation", "ui.help.docs", None),
     it("Help", "Shortcuts List", "ui.help.shortcuts", None),
@@ -207,8 +205,11 @@ fn tooltip_of(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The tool a `tool.<id>` command selects.
+/// The tool a `tool.<id>` command selects; the Clone modes select Clone.
 fn tool_of(id: &str) -> Option<Tool> {
+    if matches!(id, "tool.clone.relative" | "tool.clone.absolute") {
+        return Some(Tool::Clone);
+    }
     id.strip_prefix("tool.").and_then(|tool_id| Tool::ALL.into_iter().find(|tool| tool.id() == tool_id))
 }
 
@@ -221,6 +222,20 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
 
     if UNAVAILABLE.contains(&id) {
         return false;
+    }
+
+    if id == "ui.manipulator.toggle" {
+        return app.session.project_open && app.ui.mode == Mode::Painting;
+    }
+    if id.starts_with("ui.manipulator.") {
+        return crate::frame_gizmo::warp_toolbar::WarpTarget::of(app).is_some();
+    }
+    if id == "ui.soloTextureSet" {
+        return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
+    }
+
+    if matches!(id, "ui.toggleSymmetry" | "ui.toggleLazy" | "ui.brush.smaller" | "ui.brush.larger") {
+        return app.session.project_open && app.ui.mode == Mode::Painting;
     }
 
     if id == "ui.recent.clear" {
@@ -236,10 +251,6 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
     if let Some(panel) = crate::docking::view_panel(id) {
         let mode = if app.session.project_open { app.ui.mode } else { Mode::Painting };
         return panel.available_in(mode);
-    }
-
-    if matches!(id, BRUSH_SIZE_DOWN | BRUSH_SIZE_UP) {
-        return app.ui.mode == Mode::Painting;
     }
 
     // In Baking the Paint tool is the cage or skew brush while one of them is painted; Rendering has no tools
@@ -292,7 +303,7 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
 
 /// Whether an id is implemented at all (parity report).
 pub fn implemented(id: &str) -> bool {
-    (!UNAVAILABLE.contains(&id) && is_ui(id)) || matches!(id, BRUSH_SIZE_DOWN | BRUSH_SIZE_UP) || texturecraft_engine::find(id).is_some()
+    (!UNAVAILABLE.contains(&id) && is_ui(id)) || texturecraft_engine::find(id).is_some()
 }
 
 /// Invoke a menu item (menus, shortcuts, palette, control channel `ui.menu.invoke`)
@@ -338,6 +349,29 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         #[cfg(target_arch = "wasm32")]
         "ui.projectConfig" => crate::docking::open_panel(app, crate::docking::Panel::Display),
         "ui.settings" => app.ui.windows.settings = true,
+        "ui.soloTextureSet" => {
+            app.run("textureSet.visibility", serde_json::json!({"mode":"solo"}));
+        }
+        "ui.manipulator.toggle" => {
+            let show = !app.session.doc.project.display.projection_gizmos;
+            app.run("display.set", serde_json::json!({"projectionGizmos": show}));
+        }
+        // Pointer-scoped: the fired path runs it while the pointer is over the Layers panel (`run_fired_command`)
+        "ui.selectAllLayers" => {}
+        // The viewport reads the resolved key for the duration of the hold.
+        "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
+        key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
+        "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
+        "ui.toggleLazy" => {
+            let lazy = crate::toolbar::toggled_lazy_distance(app.session.tool.brush.lazy);
+            app.run("tool.brush", serde_json::json!({ "lazy": lazy }));
+        }
+        "ui.brush.smaller" | "ui.brush.larger" => {
+            const STEP: f32 = 1.15;
+            let scale = if id == "ui.brush.larger" { STEP } else { 1.0 / STEP };
+            let size = (app.session.tool.brush.size * scale).clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
+            app.run("tool.brush", serde_json::json!({"size": size * 100.0 / MAX_BRUSH_SIZE}));
+        }
         "ui.mode.bake" => app.ui.mode = Mode::Baking,
         "ui.mode.paint" => app.ui.mode = Mode::Painting,
         "ui.mode.render" => app.ui.mode = Mode::Rendering,
@@ -347,7 +381,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         "ui.wireframe" => app.ui.mesh_wireframe = !app.ui.mesh_wireframe,
         "ui.navButtons" => app.ui.nav_buttons = !app.ui.nav_buttons,
         "ui.resetPanelLayout" => app.ui.reset_panel_layout(),
-        "ui.resetUi" => crate::windows::ask_reset_ui(app),
+        "ui.resetUi" => crate::windows::ask_reset_ui(app, ctx),
         "ui.layout.save" => {
             let mode = app.ui.mode;
             crate::windows::save_layout(app, mode);
@@ -375,7 +409,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
                 crate::settings_window::shortcuts_page::open_on(draft);
             }
         }
-        "ui.about" => crate::windows::open_about(app),
+        "ui.about" => crate::windows::open_about(app, ctx),
         #[cfg(not(target_arch = "wasm32"))]
         "ui.help.checkForUpdates" => crate::updates_ui::request_check(app, ctx),
         "ui.help.discord" => ctx.open_url(egui::OpenUrl::new_tab("https://discord.gg/artcraft")),
@@ -391,10 +425,6 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         // PLAN: assumed outputs-w4's `crate::export_window::global_page::reset_parameters(app)` (ot.A8 names `global_page.rs`)
         "ui.export.resetParameters" => crate::export_window::global_page::reset_parameters(app),
         "ui.export.renameTemplate" => crate::export_templates::start_rename(app, ctx),
-        BRUSH_SIZE_DOWN | BRUSH_SIZE_UP => {
-            let scale = if id == BRUSH_SIZE_UP { BRUSH_SIZE_STEP } else { 1.0 / BRUSH_SIZE_STEP };
-            app.session.tool.brush.size = (app.session.tool.brush.size * scale).clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
-        }
         _ => {
             if crate::windows::file_action(app, ctx, id) {
                 return;
@@ -488,7 +518,7 @@ pub(crate) fn model(app: &TextureCraftApp) -> MenuBar {
     MenuBar::new(menus)
 }
 
-/// The app-scope state of every command the keymap lists (the catalog, the brush size keys, the bindable engine
+/// The app-scope state of every command the keymap lists (the listed rows, the catalog, the bindable engine
 /// commands), from [`enabled`] and [`checked`]: the menu bar, the tool shelf, the keys and the control channel read the
 /// same states.
 pub(crate) fn command_states(app: &TextureCraftApp, ctx: &egui::Context) -> CommandStates {
@@ -547,6 +577,11 @@ pub(crate) fn sync(app: &mut TextureCraftApp, ctx: &egui::Context) {
 // PLAN: the mode label production shows at the bar's right end belongs to the title bar's trailing closure
 // (`TitleBar::show_fitted`), chrome-w5's titlebar.rs.
 pub(crate) fn menu_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+    // The native macOS menu bar, once installed, shows the menus in place of the window's bar
+    #[cfg(any(target_os = "macos", test))]
+    if app.native_menu.is_some() {
+        return;
+    }
     let _ = MenuBarUi::new(&app.menu_bar).show(ui);
 }
 
@@ -562,11 +597,21 @@ pub(crate) fn run_fired(app: &mut TextureCraftApp, ctx: &egui::Context, fired: V
 
     // A panel-scope command of the app's catalog (F2 in the Output templates tab) arrives with its instance as its
     // target, and runs here as any other.
-    let fired = fired.into_iter().filter(|fired| {
-        matches!(fired.phase, FirePhase::Press | FirePhase::Repeat)
-            && !(recording && matches!(fired.source, FireSource::Key))
-            && ChromeCommand::from_ref(&fired.command).is_none()
-    });
+    let fired = fired
+        .into_iter()
+        .filter(|fired| {
+            matches!(fired.phase, FirePhase::Press | FirePhase::Repeat)
+                && !(recording && matches!(fired.source, FireSource::Key))
+                && ChromeCommand::from_ref(&fired.command).is_none()
+        })
+        .map(|fired| (fired.place, fired))
+        .collect();
+
+    // A command bound to a mouse button on a view runs among the keys in the order of their input
+    let time = ctx.input(|input| input.time);
+    let clicked =
+        app.bindings.take_clicked().into_iter().map(|(at, id)| (at, Fired::new(CommandRef::new(id), FireSource::Pointer, FirePhase::Press, time))).collect();
+    let fired = crate::keymap::in_input_order(fired, clicked);
 
     #[cfg(not(target_arch = "wasm32"))]
     let fired: Vec<Fired> = {
@@ -589,7 +634,7 @@ pub(crate) fn run_fired(app: &mut TextureCraftApp, ctx: &egui::Context, fired: V
 /// panel, `over_layers`), a recent project row opens its path.
 fn run_fired_command(app: &mut TextureCraftApp, ctx: &egui::Context, fired: &Fired, over_layers: bool) {
     match fired.command.id.as_str() {
-        "edit.select_all" if over_layers => {
+        "edit.select_all" | "ui.selectAllLayers" if over_layers => {
             app.run("layer.select", json!({"all": true}));
         }
         "edit.copy" => run_shortcut(app, ctx, "layer.copy"),

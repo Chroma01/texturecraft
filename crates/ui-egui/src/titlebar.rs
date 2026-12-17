@@ -11,12 +11,11 @@
 //! next start. The web build has no window frame: the strip is the menu bar.
 
 use craft::ui::contract::Show as _;
-use craft::ui::display::{Shade, Text};
+use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::window::policy::{Decision, TitleBarPref};
 use craft::window::{Frame, Layout};
-use egui::emath::GuiRounding as _;
-use egui::{Color32, Id, Rect, Ui, ViewportId, pos2, vec2};
+use egui::{Color32, Ui, ViewportId};
 
 use crate::TextureCraftApp;
 use crate::i18n::tr;
@@ -34,13 +33,7 @@ pub enum TitleBar {
     App(Layout),
 }
 
-/// The app icon's side, in points.
-const ICON: f32 = 16.0;
-/// The space between the icon and the menus.
-const PAD: f32 = 8.0;
-
-/// The app icon's PNGs (`assets/app-icon/hicolor`), smallest first: the strip draws the one that
-/// fills [`ICON`] points at the screen's scale without being stretched.
+/// The app icon's PNGs (`assets/app-icon/hicolor`), smallest first, by side in pixels
 const ICONS: [(f32, &[u8]); 5] = [
     (16.0, include_bytes!("../../../assets/app-icon/hicolor/16x16/apps/ai.storyteller.texturecraft.png")),
     (24.0, include_bytes!("../../../assets/app-icon/hicolor/24x24/apps/ai.storyteller.texturecraft.png")),
@@ -128,7 +121,7 @@ pub fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
     let bar = craft::ui::shell::TitleBar::new().show_fitted(
         ui,
         |ui, cx| {
-            paint_icon(ui);
+            app_icon(ui);
             crate::menus::menu_bar(app, ui, cx);
         },
         move |ui, _| {
@@ -140,33 +133,24 @@ pub fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
     }
 }
 
-/// The app icon at the cursor, [`ICON`] points square, centred on the row and on whole pixels.
-fn paint_icon(ui: &mut Ui) {
-    let ppp = ui.ctx().pixels_per_point();
-    let icons = if crate::os_window::stable_services_allowed() { &ICONS } else { &NIGHTLY_ICONS };
-    let Some(&(px, png)) = icons.iter().find(|(px, _)| *px >= ICON * ppp - 0.5).or(icons.last()) else { return };
-    let id = Id::unique(("app_icon", px as u32));
-    let texture = match ui.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
-        Some(t) => t,
-        None => {
-            // Decoded once per size; a PNG that doesn't decode leaves the space empty.
-            let t = craft::image_codecs::decode(png).ok().map(|img| {
-                let size = [img.width() as usize, img.height() as usize];
-                let rgba = img.to_rgba8();
-                ui.ctx().load_texture("app_icon", egui::ColorImage::from_rgba_unmultiplied(size, &rgba), egui::TextureOptions::LINEAR)
-            });
-            ui.data_mut(|d| d.insert_temp(id, t.clone()));
-            t
-        }
-    };
-    let row = ui.max_rect();
-    let min = pos2(ui.cursor().min.x, row.center().y - ICON / 2.0).round_to_pixels(ppp);
-    if let Some(t) = texture {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().image(t.id(), Rect::from_min_size(min, vec2(ICON, ICON)), uv, Color32::WHITE);
-    }
-    // The menu titles have no padding of their own: the gap the strip keeps at its edges.
-    ui.add_space(ICON + PAD);
+/// The app icon, at the icon side of the strip's controls: the PNG that fills it at the screen's scale without being stretched.
+/// Decoration, so it carries no name.
+fn app_icon(ui: &mut Ui) {
+    let stable = crate::os_window::stable_services_allowed();
+    let icons = if stable { &ICONS } else { &NIGHTLY_ICONS };
+    let key = u64::from(!stable);
+    Picture::sized("", key, |side| {
+        let Some(&(_, png)) = icons.iter().find(|(px, _)| *px >= side as f32 - 0.5).or(icons.last()) else { return blank() };
+        let Ok(image) = craft::image_codecs::decode(png) else { return blank() };
+        let size = [image.width() as usize, image.height() as usize];
+        egui::ColorImage::from_rgba_unmultiplied(size, &image.to_rgba8())
+    })
+    .show(ui);
+}
+
+/// What the icon shows where its PNG does not decode: nothing.
+fn blank() -> egui::ColorImage {
+    egui::ColorImage::filled([1, 1], Color32::TRANSPARENT)
 }
 
 #[cfg(test)]

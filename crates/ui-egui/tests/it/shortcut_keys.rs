@@ -1,7 +1,7 @@
 //! Key presses reach the runtime's key stage with TextureCraft's catalog and stored shortcuts, and
 //! run the commands bound to them.
 
-use egui::{Event, Key, Modifiers, OutputCommand, ViewportId};
+use egui::{Event, Key, Modifiers, OutputCommand};
 use egui_kittest::Harness;
 use serde_json::json;
 use texturecraft_ui_egui::TextureCraftApp;
@@ -27,10 +27,6 @@ fn press(key: Key, modifiers: Modifiers, repeat: bool) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat, modifiers }
 }
 
-fn hidden(h: &Shell) -> bool {
-    craft::ui::shell::chrome_state(&h.ctx, ViewportId::ROOT).chrome_hidden
-}
-
 fn layer_count(h: &Shell) -> usize {
     h.state().session.doc.project.layers.len()
 }
@@ -44,26 +40,7 @@ type KeyRow = (&'static str, fn(&mut Shell) -> Fired, Vec<Event>);
 
 #[test]
 fn keys_fire_their_catalog_commands() {
-    let rows: [KeyRow; 5] = [
-        (
-            "Tab hides the chrome",
-            |h: &mut Shell| -> Fired {
-                assert!(!hidden(h), "the chrome shows at first");
-                Box::new(hidden)
-            },
-            vec![press(Key::Tab, Modifiers::NONE, false)],
-        ),
-        (
-            "Ctrl+Shift+Z, Redo's second key, redoes",
-            |h: &mut Shell| -> Fired {
-                texturecraft_engine::execute(&mut h.state_mut().session, "layer.add.fill", &serde_json::Value::Null).unwrap();
-                let after_add = h.state().session.history_labels();
-                h.state_mut().session.undo().unwrap();
-                assert_ne!(h.state().session.history_labels(), after_add, "the step is undone");
-                Box::new(move |h: &Shell| h.state().session.history_labels() == after_add)
-            },
-            vec![press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT, false)],
-        ),
+    let rows: [KeyRow; 3] = [
         (
             "a stored F7 runs layer.add.fill, which has no default key",
             |h: &mut Shell| -> Fired {
@@ -85,8 +62,9 @@ fn keys_fire_their_catalog_commands() {
             vec![Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)))],
         ),
         (
-            "Shift+Period (>) selects the next camera",
+            "a stored Shift+Period (>) selects the next camera",
             |h: &mut Shell| -> Fired {
+                h.state_mut().ui.keymap.insert("camera.next".into(), "Shift+Period".into());
                 let session = &mut h.state_mut().session;
                 texturecraft_engine::execute(session, "camera.add", &json!({"name": "A"})).unwrap();
                 let first = (session.camera.yaw, session.camera.pitch);
@@ -135,30 +113,53 @@ fn a_held_key_runs_its_command_again() {
 }
 
 #[test]
-fn browser_capture_follows_redo_changes_in_the_stored_keymap() {
+fn browser_capture_follows_bake_changes_in_the_stored_keymap() {
     use texturecraft_ui_egui::keymap::{Keymap, captured, sync_captured};
 
     let mut keymap = Keymap::from([("edit.undo".into(), String::new())]);
-    let redo_modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
+    let bake_modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
 
     sync_captured(&keymap);
-    assert!(captured(redo_modifiers, Key::Z));
+    assert!(captured(bake_modifiers, Key::B));
 
-    keymap.insert("edit.redo".into(), String::new());
+    keymap.insert("ui.mode.bake".into(), String::new());
     sync_captured(&keymap);
-    assert!(!captured(redo_modifiers, Key::Z));
+    assert!(!captured(bake_modifiers, Key::B));
 
-    // Fill the shared resolver before the saved file command is admitted
+    // Keys are admitted in sorted order. Fill the resolver after Bake but before Frame.
     for index in 0..craft::keymap::MAX_COMMANDS {
-        keymap.insert(format!("expired.{index}"), String::new());
+        keymap.insert(format!("unused.{index}"), String::new());
     }
-    keymap.insert("file.save".into(), "Ctrl+Shift+Z".into());
+    keymap.insert("viewport.frame".into(), "Ctrl+Shift+B".into());
     sync_captured(&keymap);
 
-    assert!(!captured(redo_modifiers, Key::Z), "an ignored binding leaves the browser shortcut free");
+    assert!(!captured(bake_modifiers, Key::B), "an ignored binding leaves the browser shortcut free");
 
     sync_captured(&Keymap::new());
-    assert!(captured(redo_modifiers, Key::Z), "reset restores capture");
+    assert!(captured(bake_modifiers, Key::B), "reset restores capture");
+}
+
+#[test]
+fn a_custom_ctrl_shift_z_redoes_the_undone_step() {
+    let mut harness = harness();
+    texturecraft_engine::execute(&mut harness.state_mut().session, "layer.add.fill", &serde_json::Value::Null).unwrap();
+    let labels_after_add = harness.state().session.history_labels();
+
+    harness.state_mut().session.undo().unwrap();
+    harness.run_steps(2);
+
+    assert_ne!(harness.state().session.history_labels(), labels_after_add, "the step is undone");
+
+    harness.event(press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT, false));
+    harness.run_steps(2);
+
+    assert_ne!(harness.state().session.history_labels(), labels_after_add, "Shift+Z isn't a default redo binding");
+    harness.state_mut().ui.keymap.insert("edit.redo".into(), "Ctrl+Shift+Z".into());
+    harness.run_steps(2);
+    harness.event(press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT, false));
+    harness.run_steps(2);
+
+    assert_eq!(harness.state().session.history_labels(), labels_after_add);
 }
 
 #[test]
@@ -198,6 +199,8 @@ fn copy_with_a_log_line_selected_puts_its_text_on_the_clipboard() {
 #[test]
 fn ctrl_shift_v_pastes_the_copied_layer_as_an_instance_only_when_one_is_copied() {
     let mut h = harness();
+    h.state_mut().ui.keymap.insert("layer.pasteInstance".into(), "Ctrl+Shift+V".into());
+    h.run_steps(2);
     let paste_instance = Modifiers::COMMAND | Modifiers::SHIFT;
     let layers_before = h.state().session.doc.project.layers.len();
 
@@ -253,4 +256,45 @@ fn shift_insert_and_shift_delete_clipboard_events_run_the_chord_they_stand_for()
         h.run_steps(3);
         assert_eq!(h.state().ui.layout, ViewLayout::Only3D, "{stored}: the clipboard event ran the command bound to its press");
     }
+}
+
+#[test]
+fn mask_shortcuts_start_invert_and_clear_a_temporary_mask() {
+    let mut h = harness();
+    h.key_press(Key::U);
+    h.run_steps(2);
+    assert!(h.state().session.quick_mask.editing);
+    h.key_press(Key::I);
+    h.run_steps(2);
+    assert!(h.state().session.quick_mask.inverted);
+    h.key_press(Key::Y);
+    h.run_steps(2);
+    let mask = &h.state().session.quick_mask;
+    assert!(!mask.enabled && !mask.editing && !mask.inverted && mask.masks.is_empty());
+}
+
+#[test]
+fn the_clone_and_brush_keys_select_the_source_mode_and_honor_rebinding() {
+    let mut h = harness();
+    texturecraft_engine::execute(&mut h.state_mut().session, "layer.add.paint", &serde_json::Value::Null).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Num6);
+    h.run_steps(2);
+    assert!(!h.state().session.tool.clone_aligned);
+    h.key_press(Key::Num6);
+    h.run_steps(2);
+    assert!(h.state().session.tool.clone_aligned);
+    let size = h.state().session.tool.brush.size;
+    h.key_press(Key::OpenBracket);
+    h.run_steps(2);
+    let smaller = h.state().session.tool.brush.size;
+    assert!(smaller < size);
+    h.state_mut().ui.keymap.insert("ui.brush.larger".into(), "F7".into());
+    h.run_steps(2);
+    h.key_press(Key::CloseBracket);
+    h.run_steps(2);
+    assert_eq!(h.state().session.tool.brush.size, smaller);
+    h.key_press(Key::F7);
+    h.run_steps(2);
+    assert!(h.state().session.tool.brush.size > smaller);
 }

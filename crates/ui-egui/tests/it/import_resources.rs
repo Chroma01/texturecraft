@@ -5,14 +5,20 @@ use std::path::{Path, PathBuf};
 
 use egui::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use texturecraft_engine::Session;
 use texturecraft_ui_egui::TextureCraftApp;
 
 use super::temp_dir::TempDir;
 
+#[path = "modal_dialogs/dropped_path.rs"]
+mod dropped_path;
+
 const TITLE: &str = "Import Resources";
+const PROJECT_CONFIG_TITLE: &str = "Project Configuration";
+/// A row's prefix field, named by its visible label.
+const PREFIX_FIELD: &str = "Prefix";
 
 fn app() -> Harness<'static, TextureCraftApp> {
     let session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
@@ -74,6 +80,43 @@ fn add(h: &mut Harness<'_, TextureCraftApp>, files: &[PathBuf]) {
     h.run_steps(3);
 }
 
+/// What the live regions said, frame by frame. A posted notice is announced once, through the window's status node,
+/// which keeps the text only a moment; a lookup after the last frame finds nothing.
+struct Heard(Vec<Vec<(String, egui::accesskit::Live)>>);
+
+impl Heard {
+    /// How often a live region holding `text` started to say it.
+    fn times(&self, text: &str) -> usize {
+        let present = |frame: &Vec<(String, egui::accesskit::Live)>| frame.iter().any(|(said, _)| said.contains(text));
+        (0..self.0.len()).filter(|&at| present(&self.0[at]) && (at == 0 || !present(&self.0[at - 1]))).count()
+    }
+
+    /// The politeness of the live region that said `text`.
+    fn live(&self, text: &str) -> Option<egui::accesskit::Live> {
+        self.0.iter().flatten().find(|(said, _)| said.contains(text)).map(|(_, live)| *live)
+    }
+}
+
+/// Runs the frames after a drop, one by one, writing down what the live regions say in each. The frames run past the
+/// time the status node keeps a text, so a text said twice would show twice.
+fn listen(h: &mut Harness<'_, TextureCraftApp>) -> Heard {
+    let mut frames = Vec::new();
+    for _ in 0..6 {
+        h.step();
+        let said = h
+            .root()
+            .children_recursive()
+            .filter_map(|node| {
+                let live = node.accesskit_node().live();
+                (live != egui::accesskit::Live::Off).then(|| node.accesskit_node().label().map(|label| (label.replace('\u{200b}', ""), live))).flatten()
+            })
+            .collect();
+        frames.push(said);
+    }
+
+    Heard(frames)
+}
+
 /// The dropdowns showing `value` (they have no label, only a value).
 fn combos<'h>(h: &'h Harness<'_, TextureCraftApp>, value: &'h str) -> impl Iterator<Item = egui_kittest::Node<'h>> {
     h.get_all_by_role(Role::ComboBox).filter(move |node| node.value().as_deref() == Some(value))
@@ -81,6 +124,23 @@ fn combos<'h>(h: &'h Harness<'_, TextureCraftApp>, value: &'h str) -> impl Itera
 
 fn resources(h: &Harness<'_, TextureCraftApp>) -> Vec<String> {
     h.state().session.doc.resources.keys().cloned().collect()
+}
+
+/// The Project Configuration window opened from the menu, with `name` typed in its name field.
+fn configure_project_name(h: &mut Harness<'_, TextureCraftApp>, name: &str) {
+    let ctx = h.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "ui.projectConfig");
+    h.run_steps(3);
+    assert!(project_config_is_open(h));
+    h.get_by_role_and_label(Role::TextInput, "Project name").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "Project name").type_text(name);
+    h.run_steps(2);
+}
+
+fn project_config_is_open(h: &Harness<'_, TextureCraftApp>) -> bool {
+    h.query_all_by_role_and_label(Role::Dialog, PROJECT_CONFIG_TITLE).next().is_some()
 }
 
 /// Pick `usage` in the dropdown of the `n`th row (the dropdowns show "undefined" until changed).
@@ -119,6 +179,246 @@ fn added_files_are_listed_and_import_keeps_their_names() {
     click(&mut h, "Import");
     assert!(!is_open(&h));
     assert_eq!(resources(&h), ["bluenoise.png", "scratch.png"]);
+}
+
+#[test]
+fn dropped_images_wait_for_a_usage_and_merge_into_the_open_dialog() {
+    let dir = TempDir::new("import-resources-drop");
+    let alpha = png(&dir, "brush.PNG");
+    let texture = png(&dir, "reference.png");
+    let mut h = app();
+
+    h.input_mut().dropped_files = vec![dropped_path::handle(alpha.clone())];
+    h.run_steps(3);
+
+    assert!(is_open(&h));
+    assert!(row(&h, "brush.PNG").is_some());
+    assert!(resources(&h).is_empty());
+
+    combos(&h, "texture").next().expect("dropped images default to texture").click();
+    h.run_steps(3);
+    h.get_by_label("alpha").click();
+    h.run_steps(3);
+
+    h.input_mut().dropped_files = [alpha, texture.clone(), texture].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert!(row(&h, "reference.png").is_some());
+    assert!(combos(&h, "All files (2)").next().is_some(), "the second drop adds only the new file");
+    assert!(resources(&h).is_empty());
+
+    click(&mut h, "Import");
+
+    assert_eq!(resources(&h), ["brush.PNG", "reference.png"]);
+    assert_eq!(h.state().session.tool.brush.alpha_image.as_deref(), Some("brush.PNG"));
+}
+
+#[test]
+fn a_drop_announces_new_rows_once_without_moving_prefix_focus() {
+    let dir = TempDir::new("import-resources-drop-announcement");
+    let existing = png(&dir, "existing.png");
+    let first = png(&dir, "first.png");
+    let second = png(&dir, "second.png");
+    let mut h = app();
+    invoke(&mut h);
+    add(&mut h, std::slice::from_ref(&existing));
+    h.get_by_role_and_label(Role::TextInput, PREFIX_FIELD).click();
+    h.run_steps(2);
+
+    let prefix_focus = h.ctx.memory(|memory| memory.focused());
+    assert!(h.get_by_role_and_label(Role::TextInput, PREFIX_FIELD).is_focused());
+
+    let files = [first.clone(), existing, dir.join("missing.tcmat"), second.clone(), first.clone()];
+    h.input_mut().dropped_files = files.map(dropped_path::handle).into();
+    let heard = listen(&mut h);
+
+    assert!(combos(&h, "All files (3)").next().is_some());
+    // Every queued row has its own prefix field: the one that was focused stays so
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), prefix_focus, "the drop leaves the same prefix field focused");
+    assert!(h.query_all_by_role_and_label(Role::TextInput, PREFIX_FIELD).any(|field| field.is_focused()), "and it is a prefix field");
+    // Framework rule: an announcement that carries a failure is Assertive, and a frame's announcements share one status node; this drop's missing file fails in the same frame
+    assert_eq!(heard.live("Queued 2 files for import"), Some(egui::accesskit::Live::Assertive), "a queue status for the whole drop");
+    assert_eq!(heard.times("Queued 2 files for import"), 1);
+    assert_eq!(heard.times("Queued 1 file for import"), 0);
+
+    h.input_mut().dropped_files = [first, second].map(dropped_path::handle).into();
+    let again = listen(&mut h);
+
+    assert_eq!(again.times("Queued"), 0, "dropping only duplicates adds no status");
+}
+
+#[test]
+fn typing_edits_the_same_prefix_after_a_drop_clears_the_filter() {
+    let dir = TempDir::new("import-resources-drop-filter-focus");
+    let first = png(&dir, "first.png");
+    let second = png(&dir, "second.png");
+    let new_image = png(&dir, "new.png");
+    let mut h = app();
+    invoke(&mut h);
+    add(&mut h, &[first, second]);
+    choose_usage(&mut h, 1, "alpha");
+    combos(&h, "All files (2)").next().expect("the usage filter").click();
+    h.run_steps(3);
+    h.get_by_label("alpha (1)").click();
+    h.run_steps(3);
+    assert!(row(&h, "first.png").is_none());
+    assert!(row(&h, "second.png").is_some());
+    h.get_by_role_and_label(Role::TextInput, PREFIX_FIELD).click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, PREFIX_FIELD).is_focused());
+
+    h.input_mut().dropped_files = vec![dropped_path::handle(new_image)];
+    h.run_steps(3);
+    assert!(combos(&h, "All files (3)").next().is_some());
+    h.event(egui::Event::Text("edited/".into()));
+    h.run_steps(2);
+    click(&mut h, "Import");
+
+    assert_eq!(resources(&h), ["edited_second.png", "first.png", "new.png"]);
+}
+
+#[test]
+fn a_mixed_drop_shows_pbr_first_and_queues_only_the_loose_image() {
+    let dir = TempDir::new("import-resources-mixed-drop");
+    let files = [png(&dir, "m_albedo.png"), png(&dir, "m_roughness.png"), png(&dir, "reference.png")];
+    let mut h = app();
+
+    h.input_mut().dropped_files = files.into_iter().map(dropped_path::handle).collect();
+    h.run_steps(3);
+
+    assert!(h.query_all_by_role_and_label(Role::Dialog, "Import PBR Textures").next().is_some());
+    assert!(!is_open(&h));
+    assert!(resources(&h).is_empty());
+
+    click(&mut h, "Cancel");
+
+    assert!(is_open(&h));
+    assert!(row(&h, "reference.png").is_some());
+    assert!(combos(&h, "All files (1)").next().is_some(), "recognized PBR maps belong to their own dialog");
+
+    click(&mut h, "Cancel");
+    assert!(resources(&h).is_empty());
+}
+
+#[test]
+fn a_drop_preserves_pending_project_configuration() {
+    let dir = TempDir::new("import-resources-project-config");
+    let replacement_path = dir.join("replacement.tcraft");
+    let replacement = texturecraft_engine::sample_session(256, 64).unwrap();
+    std::fs::write(&replacement_path, replacement.to_project_bytes().unwrap()).unwrap();
+
+    let mut h = app();
+    let project_id = h.state().session.project_id;
+    configure_project_name(&mut h, "Pending name");
+
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+
+    h.input_mut().dropped_files = [replacement_path, png(&dir, "reference.png")].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.project_id, project_id, "a project file does not reach through Project Configuration");
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Project name").value().as_deref(), Some("Pending name"));
+    assert!(!is_open(&h), "the queue waits behind Project Configuration");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    assert!(!project_config_is_open(&h));
+    assert!(is_open(&h));
+    assert!(row(&h, "reference.png").is_some());
+    assert!(resources(&h).is_empty());
+}
+
+#[test]
+fn enter_applies_project_configuration_without_importing_queued_images() {
+    let dir = TempDir::new("import-resources-config-enter");
+    let mut h = app();
+    let project_name = "Renamed project";
+    configure_project_name(&mut h, project_name);
+    h.input_mut().dropped_files = vec![dropped_path::handle(png(&dir, "reference.png"))];
+    h.run_steps(3);
+
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.doc.project.name, project_name);
+    assert!(!project_config_is_open(&h));
+    assert!(is_open(&h));
+    assert!(row(&h, "reference.png").is_some());
+    assert!(resources(&h).is_empty());
+}
+
+#[test]
+fn a_mixed_drop_without_an_open_project_announces_rejection_once() {
+    let dir = TempDir::new("import-resources-drop-no-project");
+    let mut h = app();
+    h.state_mut().run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(3);
+
+    let files = [png(&dir, "first-reference.png"), dir.join("missing.tcmat"), png(&dir, "second-reference.png")];
+    h.input_mut().dropped_files = files.map(dropped_path::handle).into();
+    let heard = listen(&mut h);
+
+    assert!(!is_open(&h));
+    assert!(resources(&h).is_empty());
+    // Framework rule: an announcement that carries a failure is Assertive
+    assert_eq!(heard.live("No project is open"), Some(egui::accesskit::Live::Assertive), "a rejection message for the drop");
+    assert_eq!(heard.times("No project is open"), 1, "the batch is announced once");
+}
+
+#[test]
+fn a_drop_can_queue_images_after_opening_a_project() {
+    let dir = TempDir::new("import-resources-drop-open-project");
+    let rejected = png(&dir, "rejected.png");
+    let accepted = png(&dir, "accepted.png");
+    let project_path = dir.join("opened.tcraft");
+    let project = Session::new_project("Opened", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&project_path, project.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().run("file.close", serde_json::json!({})).unwrap();
+    h.run_steps(3);
+
+    h.input_mut().dropped_files = [rejected, project_path, accepted].map(dropped_path::handle).into();
+    let heard = listen(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Opened");
+    assert!(row(&h, "rejected.png").is_none());
+    assert!(row(&h, "accepted.png").is_some());
+    assert_eq!(heard.times("No project is open"), 1);
+    assert_eq!(heard.times("Queued 1 file for import"), 1);
+}
+
+#[test]
+fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
+    let dir = TempDir::new("import-resources-drop-project-switch");
+    let first = png(&dir, "previous.png");
+    let second = png(&dir, "current.png");
+    let replacement_path = dir.join("replacement.tcraft");
+    let replacement = Session::new_project("Replacement", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&replacement_path, replacement.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().session.modified = false;
+
+    let files = [first, replacement_path, second].map(dropped_path::handle);
+    let handles = files.each_ref().map(std::sync::Arc::downgrade);
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+    h.input_mut().dropped_files = files.into();
+    let heard = listen(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Replacement");
+    assert!(row(&h, "previous.png").is_none());
+    assert!(row(&h, "current.png").is_some());
+    assert!(resources(&h).is_empty());
+    assert!(handles.iter().all(|handle| handle.upgrade().is_none()), "the OS file handles are released after the drop");
+    assert_eq!(heard.live("Queued 1 file for import"), Some(egui::accesskit::Live::Polite), "a queue status for the replacement project's image");
+    assert_eq!(heard.times("Queued 1 file for import"), 1);
+    assert_eq!(heard.times("Queued 2 files for import"), 0);
+
+    click(&mut h, "Import");
+
+    assert_eq!(resources(&h), ["current.png"]);
 }
 
 #[test]

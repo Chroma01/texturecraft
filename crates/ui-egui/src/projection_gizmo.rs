@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft::behavior::{CancelReason, GesturePhase, Metrics, PartKey, PointerButton, PressPhase, Sense};
-use craft::keymap::{Key, Mods};
+use craft::keymap::Mods;
 use craft::theme::Variant;
 use craft::ui::canvas::{CanvasSpace, ToolHost};
 use craft::ui::contract::{Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Show as _};
@@ -279,8 +279,8 @@ impl<G: Gizmo> Component for GizmoHandles<'_, G> {
 }
 
 /// Shows `gizmo`'s handles on the canvas `canvas` (the `Canvas` response's id) that `space` describes, and runs what
-/// their drag did this pass. `held` says which keys the canvas's tool found down this pass.
-fn show_handles<G: Gizmo>(app: &mut TextureCraftApp, ui: &mut Ui, canvas: egui::Id, space: &CanvasSpace, gizmo: &G, held: &dyn Fn(Key) -> bool) {
+/// their drag did this pass. `held` says which hold chords the canvas's tool found down this pass.
+fn show_handles<G: Gizmo>(app: &mut TextureCraftApp, ui: &mut Ui, canvas: egui::Id, space: &CanvasSpace, gizmo: &G, held: crate::viewport::Held<'_>) {
     let mods = Mods::from_egui(&ui.input(|input| input.modifiers), craft::keymap::egui::platform(ui.ctx()));
     // Alt navigates, the held Move on model pad owns the pointer, the tool's own press order goes first, and an open
     // popup the app keeps (the Properties popup, the R layer list, a dropped image's channel menu) owns the next press

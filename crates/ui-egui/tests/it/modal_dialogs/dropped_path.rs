@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug)]
-pub struct DroppedPath(PathBuf);
+pub(super) struct DroppedPath(pub(super) PathBuf);
 
 impl egui::DroppedFile for DroppedPath {
     fn path(&self) -> &Path {
@@ -14,6 +14,7 @@ impl egui::DroppedFile for DroppedPath {
     }
 }
 
-pub fn handle(path: PathBuf) -> egui::DroppedFileHandle {
+/// The OS file handle of `path`, as the window's drop reports it.
+pub(super) fn handle(path: PathBuf) -> egui::DroppedFileHandle {
     Arc::new(DroppedPath(path))
 }

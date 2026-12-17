@@ -1034,7 +1034,7 @@ mod tests {
         // Undo never lands on the half-moved curve
         key(&mut h, Key::Z, Modifiers::COMMAND);
         assert_ne!(points(&h), half_moved, "Undo after the cancelled drag never shows the half-moved point");
-        key(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+        key(&mut h, Key::Y, Modifiers::COMMAND);
         assert_eq!(points(&h), placed);
 
         // A window blur mid-drag puts the point back too

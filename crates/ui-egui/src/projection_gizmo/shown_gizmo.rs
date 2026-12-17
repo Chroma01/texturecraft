@@ -1,4 +1,3 @@
-use craft::keymap::Key;
 use craft::ui::canvas::{CanvasSpace, canvas_space};
 use craft::ui::runtime::env::Env;
 use egui::Ui;
@@ -34,7 +33,7 @@ impl ShownGizmo {
 /// did this pass. `canvas` is the id of the `Canvas` response (`ToolPass::id`), the canvas a press goes back to when
 /// Alt goes down mid-drag. The handles are parts of the canvas's arena, so the brush cursor yields over them with
 /// nothing read back. `held` says which keys the canvas's tool found down this pass.
-pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, canvas: egui::Id, held: &dyn Fn(Key) -> bool) {
+pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, canvas: egui::Id, held: crate::viewport::Held<'_>) {
     let env = Env::of(ui);
     let Some(space) = canvas_space(&env.view()) else { return };
 

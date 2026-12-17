@@ -6,6 +6,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use texturecraft_engine::Session;
 use texturecraft_ui_egui::settings_window::{DEFAULT_LIBRARY_NOTE, GPU_RAYTRACING_UNAVAILABLE, PROJECT_OPEN_NOTE, gpu_raytracing_check};
 use texturecraft_ui_egui::state::{LibraryLocation, Prefs, UiState};
+use texturecraft_ui_egui::zoom_axis::ZoomAxis;
 use texturecraft_ui_egui::{TextureCraftApp, menus};
 
 use crate::memory_storage::MemoryStorage;
@@ -265,6 +266,30 @@ fn a_shortcut_edited_on_the_shortcuts_page_applies_on_ok() {
     click(&mut h, "OK");
     assert_eq!(h.state().ui.keymap.get("file.save").map(String::as_str), Some("F7"));
     assert_eq!(h.state().ui.keymap.get("ui.about").map(String::as_str), Some("F9"), "OK keeps a shortcut changed elsewhere");
+}
+
+#[test]
+fn the_zoom_axis_is_committed_by_ok_and_restored_from_ui_storage() {
+    let mut h = harness(texturecraft_engine::sample_session(128, 32).unwrap());
+    open_settings(&mut h);
+
+    h.get_by_role_and_label(Role::ComboBox, "Zoom axis").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Zoom axis").click();
+    h.run_steps(3);
+    h.query_all_by_label("Horizontal").find(|node| node.accesskit_node().role() != Role::ComboBox).expect("Horizontal in the open list").click();
+    h.run_steps(3);
+
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Zoom axis").value().as_deref(), Some("Horizontal"));
+    assert_eq!(h.state().ui.prefs.zoom_axis, ZoomAxis::Vertical, "the choice waits for OK");
+
+    click(&mut h, "OK");
+    assert_eq!(h.state().ui.prefs.zoom_axis, ZoomAxis::Horizontal);
+
+    let mut storage = MemoryStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    let restored: UiState = serde_json::from_str(&storage.values["ui.json"]).unwrap();
+    assert_eq!(restored.prefs.zoom_axis, ZoomAxis::Horizontal, "the axis is kept between runs");
 }
 
 #[test]

@@ -1,15 +1,15 @@
 //! The one tool of both viewport panes: it paints, fills, takes the waiting picks and the held keys, navigates the
 //! 3D view and hands the path tool and the bake brush their own tools. A press goes, in this order, to a waiting pick,
-//! V (clone source), R (layer pick), S (stencil), the symmetry plane pick and handles, the brush resize chord, a
-//! navigation chord, the path tool or bake brush, polygon fill, and last a stroke.
+//! the clone source hold, the layer pick hold, the stencil hold (each a rebindable hold chord), the symmetry plane pick
+//! and handles, the brush resize chord, a navigation chord, the path tool or bake brush, polygon fill, and last a stroke.
 
 use std::cell::RefCell;
 
 use craft::behavior::kurbo::{Point, Rect as DocRect};
 use craft::behavior::{CancelReason, CanvasView, Cursor, CursorIcon, PointerButton, Wheel};
-use craft::keymap::{Key, Mods};
+use craft::keymap::{Chord, Mods};
 use craft::ui::canvas::{CanvasSpace, CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft::ui::canvas_controls::brush::{BrushResize, ResizeAxes, ResizeChords};
+use craft::ui::canvas_controls::brush::{BrushResize, ResizeAxes};
 use craft::ui::canvas_controls::{Marquee, MarqueeLook};
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::access::Politeness;
@@ -28,6 +28,7 @@ use crate::TextureCraftApp;
 use crate::bake_mode::{BakePaintTool, BakeStroke};
 use crate::i18n::tr;
 use crate::id_color_pick::IdColorPick;
+use crate::keymap::{Bindings, Hold, Mouse};
 use crate::paint_release::AfterPaintCommit;
 use crate::state::Mode;
 use crate::surface_paint_point::SurfacePaintPoint;
@@ -35,12 +36,9 @@ use crate::surface_paint_point::SurfacePaintPoint;
 use crate::symmetry::{SymmetryHandles, plane_pick};
 use crate::uv_paint_point::UvPaintPoint;
 
-/// Held with a brush tool in the 3D view, a drag moves the stencil: left turns it, right scales it, middle moves it.
-pub(crate) const STENCIL_KEY: Key = Key::S;
-/// Held with the Clone tool, a click sets where the tool reads from.
-pub(crate) const CLONE_SOURCE_KEY: Key = Key::V;
-/// Held over the 3D view in painting mode, a click selects the layer under the pointer.
-pub(crate) const PICK_LAYER_KEY: Key = Key::R;
+/// Reads whether a hold chord is down in this pass, as the tool host saw it (`ToolContext::held_chord`): the chord and
+/// the modifiers beside it a stroke may add.
+pub(crate) type Held<'a> = &'a dyn Fn(&Chord, Mods) -> bool;
 
 /// Steps of the Ctrl+Shift straight line, in degrees.
 const LINE_SNAP_DEGREES: f64 = 15.0;
@@ -72,7 +70,9 @@ pub(crate) struct ViewportToolState {
     pub(crate) uv_chords: crate::uv_view::UvViewChords,
     /// The pointer at the previous sample of the gesture: a navigation drag moves by the travel since it.
     last: Option<Pos2>,
-    /// The layer label last announced while R was held.
+    /// The click a press of a pick binding (texture set, focus) makes if it is released where it began, with its press.
+    pick_click: Option<(PickClick, Pos2)>,
+    /// The layer label last announced while the layer pick hold was down.
     announced: Option<String>,
     /// The move and last pointer of an Alt navigation press the 3D view's Alt stand-in holds ([`AltNavigation`])
     ///
@@ -86,8 +86,25 @@ pub(crate) struct ViewportToolState {
     pub(crate) hover_uv: Option<Vec2>,
 }
 
+/// Whether a press of `button` with `mods` held is the 2D view's middle drag zoom: on macOS the middle button zooms
+/// under the zoom binding (`navigate::chord`), and the 2D canvas leaves it to the tool there.
+fn uv_middle_zooms(bindings: &crate::keymap::Bindings, button: PointerButton, mods: Mods) -> bool {
+    button == PointerButton::Middle && bindings.platform().is_mac() && super::navigate::chord(bindings, button, mods) == Some(NavMove::Zoom)
+}
+
+/// A click a mouse binding makes on the model: the pick runs when the press is released where it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickClick {
+    /// Select the texture set under the pointer.
+    TextureSet,
+    /// Focus the camera on the point under the pointer.
+    Focus,
+}
+
 /// The gesture a press began.
 pub(crate) enum Gesture {
+    /// A pick binding's press, which only clicks.
+    Click,
     /// A camera move (3D).
     Navigate(NavMove),
     /// A paint stroke; in the 2D view `end` is where it is now, the next Shift-click line's start once it is released.
@@ -102,7 +119,7 @@ pub(crate) enum Gesture {
         /// The box's other corner, on screen; `None` while the press is still a click.
         opposite: Option<Pos2>,
     },
-    /// The stencil moves with S held.
+    /// The stencil moves with its hold down.
     StencilMove(StencilDrag),
     /// A Ctrl+drag changes the brush.
     Resize(BrushAdjust),
@@ -136,12 +153,48 @@ pub(crate) fn brush_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Paint | Tool::Eraser | Tool::Projection | Tool::Smudge | Tool::Clone | Tool::Path)
 }
 
-/// The axes a press of `button` with `mods` resizes the brush along (Ctrl, Cmd on macOS, and drag), or `None` when
-/// the press does not: only a brush tool that can act takes the chord, and not during a stroke. Ctrl+Shift with the
-/// primary button is left to the straight line. The projection gizmo's handles yield to the same press.
+/// The axes a press of `button` with `mods` resizes the brush along under the size and flow bindings, or `None` when
+/// the press is not one. Shift beside a size binding still sizes, with fine steps, unless the Shift chord is another
+/// gesture's.
+pub(crate) fn resize_axes(bindings: &Bindings, button: PointerButton, mods: Mods) -> Option<ResizeAxes> {
+    let held = mods.to_egui(bindings.platform());
+    match button {
+        PointerButton::Secondary => {
+            let fine = mods.shift
+                && bindings.mouse(Mouse::Size, egui::Modifiers { shift: false, ..held })
+                && !bindings.mouse(Mouse::Environment, held)
+                && !bindings.mouse(Mouse::TextureSet, held)
+                && !bindings.mouse(Mouse::Zoom, held);
+            (bindings.mouse(Mouse::Size, held) || fine).then_some(ResizeAxes::DiameterLevel)
+        }
+        PointerButton::Primary => bindings.mouse(Mouse::Flow, held).then_some(ResizeAxes::LevelAngle),
+        _ => None,
+    }
+}
+
+/// The axes a press of `button` with `mods` resizes the brush along ([`resize_axes`]), or `None` when the press does
+/// not: only a brush tool that can act takes the chord, and not during a stroke. The straight line's chord is not a
+/// resize. The projection gizmo's handles yield to the same press.
 pub(crate) fn brush_resize(app: &TextureCraftApp, button: PointerButton, mods: Mods) -> Option<ResizeAxes> {
     let acts = tool_acts(app) && brush_tool(app.session.tool.tool) && !app.session.stroke_active();
-    acts.then(|| ResizeChords::CommandDrag.axes(button, mods)).flatten()
+    acts.then(|| resize_axes(&app.bindings, button, mods)).flatten()
+}
+
+/// The click a press of `button` with `mods` makes on the model under the pick bindings, if it is one.
+fn pick_click(bindings: &Bindings, button: PointerButton, mods: Mods) -> Option<PickClick> {
+    let held = mods.to_egui(bindings.platform());
+    match button {
+        PointerButton::Secondary if bindings.mouse(Mouse::TextureSet, held) => Some(PickClick::TextureSet),
+        PointerButton::Middle if bindings.mouse(Mouse::Focus, held) => Some(PickClick::Focus),
+        _ => None,
+    }
+}
+
+/// Whether the straight line, and its angle snap, are asked for by a press or a pointer with `mods`.
+fn line_keys(bindings: &Bindings, mods: Mods) -> (bool, bool) {
+    let held = mods.to_egui(bindings.platform());
+    let snap = bindings.mouse(Mouse::SnapLine, held);
+    (snap || bindings.mouse(Mouse::Line, held), snap)
 }
 
 /// Whether the 2D view says that the equipped Projection tool paints in the 3D view only (the quick mask is painted
@@ -182,7 +235,8 @@ pub(crate) fn finish_unavailable_tool_gestures(app: &mut TextureCraftApp) {
 // PLAN: the pane bodies show it: view_3d (viewport-w6) and view_2d (viewport-w10) call `shift_line` with their canvas's space and pointer.
 pub(crate) fn shift_line(app: &TextureCraftApp, target: ViewTarget, space: &CanvasSpace, pointer: Pos2, mods: Mods) -> Option<(Point, Point)> {
     let tool = app.session.tool.tool;
-    if !(mods.shift && tool_acts(app) && brush_tool(tool) && tool != Tool::Path && app.viewport_tool.gesture.is_none() && !waiting_pick(app)) {
+    let (line, snap) = line_keys(&app.bindings, mods);
+    if !(line && tool_acts(app) && brush_tool(tool) && tool != Tool::Path && app.viewport_tool.gesture.is_none() && !waiting_pick(app)) {
         return None;
     }
 
@@ -195,7 +249,7 @@ pub(crate) fn shift_line(app: &TextureCraftApp, target: ViewTarget, space: &Canv
         ViewTarget::Uv if projection_hint_shown(app) => return None,
         ViewTarget::Uv => uv_to_screen(view, atlas(app), app.last_paint_uv?.uv_for(&app.session)?),
     };
-    let to = if mods.cmd { snapped_end(from, pointer) } else { pointer };
+    let to = if snap { snapped_end(from, pointer) } else { pointer };
     Some((view.to_doc(from), view.to_doc(to)))
 }
 
@@ -267,32 +321,39 @@ fn waiting_pick(app: &TextureCraftApp) -> bool {
     app.screen_pick.armed().is_some() || app.picking_id_color.is_some() || app.picking_focus_distance
 }
 
-/// V held with the Clone tool in painting mode; `held` says which keys are down this pass.
-pub(crate) fn clone_source_held(app: &TextureCraftApp, held: &dyn Fn(Key) -> bool) -> bool {
-    tool_acts(app) && app.session.tool.tool == Tool::Clone && held(CLONE_SOURCE_KEY)
+/// Whether the hold `hold` is down this pass: any chord bound to it is held, with Shift allowed beside the holds a stroke
+/// or the stencil's snap uses.
+pub(crate) fn hold_down(app: &TextureCraftApp, hold: Hold, held: Held<'_>) -> bool {
+    let also = if matches!(hold, Hold::Stencil | Hold::IgnoreStencil | Hold::Resume) { Mods::SHIFT } else { Mods::NONE };
+    app.bindings.hold_chords(hold).iter().any(|chord| held(chord, also))
 }
 
-/// R held in painting mode; `held` says which keys are down this pass.
-pub(crate) fn layer_pick_held(app: &TextureCraftApp, held: &dyn Fn(Key) -> bool) -> bool {
-    app.ui.mode == Mode::Painting && held(PICK_LAYER_KEY)
+/// The clone source hold down with the Clone tool in painting mode; `held` says which chords are down this pass.
+pub(crate) fn clone_source_held(app: &TextureCraftApp, held: Held<'_>) -> bool {
+    tool_acts(app) && app.session.tool.tool == Tool::Clone && hold_down(app, Hold::CloneSource, held)
 }
 
-/// S held with a brush tool that acts through a stencil, with a stencil set; `held` says which keys are down this pass.
-fn stencil_held(app: &TextureCraftApp, held: &dyn Fn(Key) -> bool) -> bool {
-    tool_acts(app) && super::stencil::stencil_applies(app) && app.session.tool.stencil.is_some() && held(STENCIL_KEY)
+/// The layer pick hold down in painting mode; `held` says which chords are down this pass.
+pub(crate) fn layer_pick_held(app: &TextureCraftApp, held: Held<'_>) -> bool {
+    app.ui.mode == Mode::Painting && hold_down(app, Hold::PickLayer, held)
 }
 
-/// Whether one of the tool's held keys (S, V, R) is down and acts now. A pane body that opens the properties popup on a
-/// right click passes the keys the tool host reports for the pass, so the click that belongs to a held key does not
-/// open it.
-// PLAN: the tool host's response reports the pass's held keys (decision 45); the bodies pass `|key| response.held(key)`.
-pub(crate) fn gesture_key_held(app: &TextureCraftApp, held: &dyn Fn(Key) -> bool) -> bool {
+/// The stencil hold down with a brush tool that acts through a stencil, with a stencil set; `held` says which chords
+/// are down this pass.
+fn stencil_held(app: &TextureCraftApp, held: Held<'_>) -> bool {
+    tool_acts(app) && super::stencil::stencil_applies(app) && app.session.tool.stencil.is_some() && hold_down(app, Hold::Stencil, held)
+}
+
+/// Whether one of the tool's holds (stencil, clone source, layer pick) is down and acts now. A pane body that opens the
+/// properties popup on a right click passes the chords the tool host reports for the pass, so the click that belongs
+/// to a hold does not open it.
+pub(crate) fn gesture_key_held(app: &TextureCraftApp, held: Held<'_>) -> bool {
     stencil_held(app, held) || clone_source_held(app, held) || layer_pick_held(app, held)
 }
 
 /// Whether the tool's press order takes a primary press with `mods` before the projection gizmo's handles may: a
-/// waiting pick, a held S, V or R, or the brush resize chord. `held` says which keys are down this pass.
-pub(crate) fn takes_before_gizmo(app: &TextureCraftApp, held: &dyn Fn(Key) -> bool, mods: Mods) -> bool {
+/// waiting pick, a hold that is down, or the brush resize chord. `held` says which chords are down this pass.
+pub(crate) fn takes_before_gizmo(app: &TextureCraftApp, held: Held<'_>, mods: Mods) -> bool {
     waiting_pick(app) || gesture_key_held(app, held) || brush_resize(app, PointerButton::Primary, mods).is_some()
 }
 
@@ -401,21 +462,31 @@ fn pick(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&CanvasView>
     None
 }
 
-/// Starts a stroke at the pointer, or a straight line from the last stroke's end with Shift (turned to 15-degree steps
-/// with Ctrl too).
-fn begin_stroke(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&CanvasView>, rect: Rect, pointer: &ToolPointer) -> ToolAction {
+/// What the holds add to a stroke's start.
+#[derive(Clone, Copy)]
+struct StrokeHolds {
+    /// The resume hold: the stroke goes on from where the last one ended, as the straight line does.
+    resume: bool,
+    /// The ignore stencil hold: the stroke paints without the stencil mask.
+    ignore_stencil: bool,
+}
+
+/// Starts a stroke at the pointer, or a straight line from the last stroke's end under the line binding (turned to
+/// 15-degree steps by the snap binding), or from there with the resume hold.
+fn begin_stroke(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&CanvasView>, rect: Rect, pointer: &ToolPointer, holds: StrokeHolds) -> ToolAction {
     let pressure = pointer.sample.pressure;
-    let (shift, snap) = (pointer.mods.shift, pointer.mods.shift && pointer.mods.cmd);
+    let (line, snap) = line_keys(&app.bindings, pointer.mods);
+    let continued = line || holds.resume;
     match target {
         ViewTarget::Scene => {
             let viewport = app.session.viewport;
-            let line_from = if shift { line_anchor_screen(app, rect) } else { None };
+            let line_from = if continued { line_anchor_screen(app, rect) } else { None };
             let end = match line_from {
                 Some(from) if snap => snapped_end(rect.min + egui::vec2(from.x, from.y), pointer.pos),
                 _ => pointer.pos,
             };
             let start = line_from.unwrap_or(local(rect, end));
-            if let Err(error) = app.session.begin_stroke(start, viewport, pressure) {
+            if let Err(error) = app.session.begin_brush_stroke(start, viewport, pressure, holds.ignore_stencil) {
                 app.toast(error.to_string(), true);
                 return ToolAction::Done;
             }
@@ -430,7 +501,7 @@ fn begin_stroke(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&Can
         ViewTarget::Uv => {
             let Some(view) = view else { return ToolAction::Ignored };
             let atlas = atlas(app);
-            let line_start = app.last_paint_uv.filter(|_| shift).and_then(|point| point.uv_for(&app.session));
+            let line_start = app.last_paint_uv.filter(|_| continued).and_then(|point| point.uv_for(&app.session));
             let end = match line_start {
                 Some(start) if snap => snapped_end(uv_to_screen(view, atlas, start), pointer.pos),
                 _ => pointer.pos,
@@ -448,6 +519,23 @@ fn begin_stroke(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&Can
         }
     }
     ToolAction::Claimed
+}
+
+/// Runs the click of a pick binding at viewport pixel `at` of the 3D view.
+fn click_on_model(app: &mut TextureCraftApp, click: PickClick, at: Vec2) {
+    let viewport = app.session.viewport;
+    match click {
+        PickClick::TextureSet => {
+            if let Some(hit) = app.session.pick(at, viewport)
+                && let Some(set) = app.session.texture_set_of_material(hit.material)
+            {
+                app.run("textureSet.select", json!({"ts": set}));
+            }
+        }
+        PickClick::Focus => {
+            app.run("viewport.focusAt", json!({"x": at.x, "y": at.y, "viewport": [viewport.x, viewport.y]}));
+        }
+    }
 }
 
 /// Fills the polygon fill box from screen `origin` to `opposite`, live while it is dragged.
@@ -489,7 +577,7 @@ fn fill_at(app: &mut TextureCraftApp, target: ViewTarget, view: Option<&CanvasVi
 /// While R is held over the 3D view and no list is open, names the layer under the pointer beside it, announced as it
 /// changes.
 fn layer_label(app: &mut TextureCraftApp, cx: &mut ToolContext<'_>, rect: Rect) {
-    let held = layer_pick_held(app, &|key| cx.held(key));
+    let held = layer_pick_held(app, &|chord: &Chord, also: Mods| cx.held_chord(chord, also));
     let label = (held && app.layer_pick_list.is_none())
         .then_some(cx.pointer)
         .flatten()
@@ -531,12 +619,19 @@ impl CanvasTool for ViewportTool<'_> {
         app.viewport_tool.last = Some(pointer.pos);
         let primary = pointer.button == PointerButton::Primary;
         let plain = primary && !pointer.mods.alt;
-        let (clone_held, layer_held, stencil_down) = {
-            let held = |key: Key| cx.held(key);
-            (clone_source_held(app, &held), layer_pick_held(app, &held), stencil_held(app, &held))
+        let (clone_held, layer_held, stencil_down, resume, ignore_stencil) = {
+            let held = |chord: &Chord, also: Mods| cx.held_chord(chord, also);
+            (
+                clone_source_held(app, &held),
+                layer_pick_held(app, &held),
+                stencil_held(app, &held),
+                hold_down(app, Hold::Resume, &held),
+                hold_down(app, Hold::IgnoreStencil, &held),
+            )
         };
+        app.viewport_tool.pick_click = None;
 
-        // R selects the layer under the pointer, or lists them when there are several: before any armed pick, which
+        // The layer pick hold selects the layer under the pointer, or lists them when there are several: before any armed pick, which
         // stays armed for the click after
         if target == ViewTarget::Scene && plain && layer_held {
             if app.layer_pick_list.is_none() {
@@ -549,7 +644,7 @@ impl CanvasTool for ViewportTool<'_> {
             return action;
         }
 
-        // V with the Clone tool sets where it reads
+        // The clone source hold with the Clone tool sets where it reads
         if plain && clone_held {
             match (target, view) {
                 (ViewTarget::Scene, _) => {
@@ -565,7 +660,7 @@ impl CanvasTool for ViewportTool<'_> {
             return ToolAction::Done;
         }
 
-        // S moves the stencil with any button
+        // The stencil hold moves the stencil with any button
         if target == ViewTarget::Scene
             && stencil_down
             && let Some(stencil) = super::stencil::begin(app, pointer)
@@ -579,8 +674,8 @@ impl CanvasTool for ViewportTool<'_> {
             return ToolAction::Done;
         }
 
-        // Ctrl+drag changes the brush before a symmetry handle or any camera chord takes the press (Ctrl with the
-        // secondary button also names an orbit); Ctrl+Shift with the primary button is left to the straight line
+        // The size and flow drags change the brush before a symmetry handle or any camera chord takes the press (the
+        // size chord's secondary button also names an orbit); the straight line's chord is left to the line
         if let Some(axes) = brush_resize(app, pointer.button, pointer.mods)
             && let Some(space) = space.as_ref()
             && let Some(adjust) = super::brush_adjust::begin(app, target, space, pointer, axes)
@@ -599,11 +694,22 @@ impl CanvasTool for ViewportTool<'_> {
             }
         }
 
-        if target == ViewTarget::Scene
-            && let Some(navigation) = super::navigate::chord(pointer.button, pointer.mods)
-        {
-            app.viewport_tool.gesture = Some(Gesture::Navigate(navigation));
+        // On macOS the 2D view leaves the middle button to the tool, whose middle drag zooms the view
+        if target == ViewTarget::Uv && uv_middle_zooms(&app.bindings, pointer.button, pointer.mods) {
+            app.viewport_tool.gesture = Some(Gesture::Navigate(NavMove::Zoom));
             return ToolAction::Claimed;
+        }
+
+        if target == ViewTarget::Scene {
+            app.viewport_tool.pick_click = pick_click(&app.bindings, pointer.button, pointer.mods).map(|click| (click, pointer.pos));
+            if let Some(navigation) = super::navigate::chord(&app.bindings, pointer.button, pointer.mods) {
+                app.viewport_tool.gesture = Some(Gesture::Navigate(navigation));
+                return ToolAction::Claimed;
+            }
+            if app.viewport_tool.pick_click.is_some() {
+                app.viewport_tool.gesture = Some(Gesture::Click);
+                return ToolAction::Claimed;
+            }
         }
 
         if let Some(action) = with_delegate(app, target, space.as_ref(), |tool| tool.press(pointer, cx)) {
@@ -623,7 +729,7 @@ impl CanvasTool for ViewportTool<'_> {
             return ToolAction::Claimed;
         }
 
-        begin_stroke(app, target, view, rect, pointer)
+        begin_stroke(app, target, view, rect, pointer, StrokeHolds { resume, ignore_stencil })
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -635,6 +741,12 @@ impl CanvasTool for ViewportTool<'_> {
 
         let pressure = pointer.sample.pressure;
         match &mut gesture {
+            // The 2D view's one camera gesture of its own is the macOS middle drag zoom
+            Gesture::Navigate(_) if target == ViewTarget::Uv => {
+                if let Some(space) = space.as_ref() {
+                    cx.set_view(crate::uv_view::drag_zoomed(space, pointer.pos - last, f64::from(app.ui.prefs.drag_zoom_scale())));
+                }
+            }
             Gesture::Navigate(navigation) => super::navigate::drag(app, navigation, pointer.pos - last, rect),
             Gesture::Stroke { end } => {
                 if app.session.stroke_active() {
@@ -674,6 +786,7 @@ impl CanvasTool for ViewportTool<'_> {
                 handles.drag(app, rect, pointer.pos);
                 app.viewport_tool.symmetry = handles;
             }
+            Gesture::Click => {}
             Gesture::Delegated => {
                 with_delegate(app, target, space.as_ref(), |tool| tool.drag(pointer, cx));
             }
@@ -686,10 +799,16 @@ impl CanvasTool for ViewportTool<'_> {
         let view = space.as_ref().map(|space| &space.view);
         let app: &mut TextureCraftApp = self.app.get_mut();
         app.viewport_tool.last = None;
+        // A press of a pick binding released where it began is a click on the model
+        if let Some((click, start)) = app.viewport_tool.pick_click.take()
+            && (pointer.pos - start).length() <= cx.slop
+        {
+            click_on_model(app, click, local(rect, start));
+        }
         let Some(gesture) = app.viewport_tool.gesture.take() else { return };
 
         match gesture {
-            Gesture::Navigate(_) => {}
+            Gesture::Navigate(_) | Gesture::Click => {}
             Gesture::Stroke { end } => {
                 // The 2D stroke's end starts the next Shift-click line once the stroke is recorded
                 let after = end.map_or(AfterPaintCommit::None, AfterPaintCommit::UvAnchor);
@@ -751,10 +870,11 @@ impl CanvasTool for ViewportTool<'_> {
         let (target, space) = (self.target, cx.space());
         let app: &mut TextureCraftApp = self.app.get_mut();
         app.viewport_tool.last = None;
+        app.viewport_tool.pick_click = None;
         let Some(gesture) = app.viewport_tool.gesture.take() else { return };
 
         match gesture {
-            Gesture::Navigate(_) => {}
+            Gesture::Navigate(_) | Gesture::Click => {}
             // A cancelled stroke never becomes a line start. Escape takes the stroke back, and a second finger landing
             // is not a stroke, so both drop it unrecorded; blur keeps what it painted.
             Gesture::Stroke { .. } => {
@@ -852,7 +972,7 @@ impl CanvasTool for ViewportTool<'_> {
             if let Some(cursor) = app.viewport_tool.symmetry.cursor() {
                 return cursor;
             }
-            if layer_pick_held(app, &|key| cx.held(key)) {
+            if layer_pick_held(app, &|chord: &Chord, also: Mods| cx.held_chord(chord, also)) {
                 return Cursor::System(CursorIcon::PointingHand);
             }
             if matches!(app.viewport_tool.gesture, Some(Gesture::Navigate(_))) {
@@ -882,10 +1002,11 @@ impl CanvasTool for ViewportTool<'_> {
     }
 
     fn secondary_navigates(&self, mods: Mods) -> bool {
+        let Ok(app) = self.app.try_borrow() else { return false };
         // The 3D view's right drag orbits; a right click there still opens the properties popup (L-160b)
         self.target == ViewTarget::Scene
-            && super::navigate::chord(PointerButton::Secondary, mods).is_some()
-            && !ResizeChords::CommandDrag.takes(PointerButton::Secondary, mods)
+            && super::navigate::chord(&app.bindings, PointerButton::Secondary, mods).is_some()
+            && resize_axes(&app.bindings, PointerButton::Secondary, mods).is_none()
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -902,16 +1023,24 @@ impl CanvasTool for ViewportTool<'_> {
             // An Alt navigation press is the Alt stand-in's (`navigate::AltNavigation`), so the host knows it only moves
             // the view and a popup stays open over it; a Ctrl+drag that resizes the brush stays the tool's
             // (`ResizeChords::takes` is true for every primary press, so the resize is asked by its axes)
-            ViewTarget::Scene if mods.alt && super::navigate::chord(button, mods).is_some() && ResizeChords::CommandDrag.axes(button, mods).is_none() => false,
-            ViewTarget::Scene => {
-                button == PointerButton::Primary || super::navigate::chord(button, mods).is_some() || ResizeChords::CommandDrag.takes(button, mods)
+            ViewTarget::Scene
+                if mods.alt && super::navigate::chord(&app.bindings, button, mods).is_some() && resize_axes(&app.bindings, button, mods).is_none() =>
+            {
+                false
             }
+            ViewTarget::Scene => {
+                button == PointerButton::Primary
+                    || super::navigate::chord(&app.bindings, button, mods).is_some()
+                    || resize_axes(&app.bindings, button, mods).is_some()
+                    || pick_click(&app.bindings, button, mods).is_some()
+            }
+            ViewTarget::Uv if uv_middle_zooms(&app.bindings, button, mods) => true,
             // An Alt press is the view's own (its turn, zoom and pan stand-in)
             ViewTarget::Uv if mods.alt => false,
             ViewTarget::Uv if button == PointerButton::Primary => {
                 tool_acts(&app) || delegate(&app, ViewTarget::Uv).is_some() || waiting_pick(&app) || app.picking_symmetry_plane
             }
-            ViewTarget::Uv => ResizeChords::CommandDrag.takes(button, mods),
+            ViewTarget::Uv => resize_axes(&app.bindings, button, mods).is_some(),
         }
     }
 

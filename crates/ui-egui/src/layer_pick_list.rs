@@ -1,4 +1,4 @@
-//! The layers under the pointer while R is held over the 3D view: a label names the top one live, and a click lists every layer there to pick from
+//! The layers under the pointer while the assigned selection key is held over the 3D view: a label names the top one live, and a click lists every layer there to pick from
 
 use craft::behavior::{Selection, SelectionChange, keyed};
 use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
@@ -16,7 +16,7 @@ use crate::TextureCraftApp;
 use crate::i18n::{tr, trf};
 use crate::state::Mode;
 
-/// The list of layers laying something down where R + click landed
+/// The list of layers laying something down where the selection click landed
 #[derive(Debug, PartialEq)]
 pub struct LayerPickList {
     /// Where the click landed on screen, and in viewport pixels for `layer.pickAt`
@@ -32,7 +32,7 @@ pub struct LayerPickList {
     open: bool,
 }
 
-/// R + click at `at` (`point` in viewport pixels): one layer there is selected straight away, several open the list
+/// The layer pick key's click at `at` (`point` in viewport pixels): one layer there is selected straight away, several open the list
 pub(crate) fn click(app: &mut TextureCraftApp, at: Pos2, point: Vec2) {
     let viewport = app.session.viewport;
     match app.session.layers_under(point, viewport) {

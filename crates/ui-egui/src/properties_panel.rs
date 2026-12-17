@@ -118,7 +118,7 @@ fn jump_sections(app: &TextureCraftApp, page: TabbedPage) -> Vec<JumpSection<&'s
             let last = if mask { (tr("Grayscale"), "square_half") } else { (tr("Material"), "contrast") };
             [(tr("Fill"), "adjustments"), (tr("Symmetry"), "flip_horizontal"), last]
                 .into_iter()
-                .map(|(key, icon)| JumpSection { key, title: key.into(), icon: IconSpec::svg(IconId::new(icon)) })
+                .map(|(key, icon)| JumpSection::new(key, key, IconSpec::svg(IconId::new(icon))))
                 .collect()
         }
         TabbedPage::Tool => crate::tool_page::tool_jump_sections(app),

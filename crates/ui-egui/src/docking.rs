@@ -17,11 +17,12 @@ use std::sync::Arc;
 use craft::behavior::IconId;
 use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Group, Layout, Location, Node, PanelPlace, PanelState, Permissions, SplitSize, node_at};
 use craft::behavior::flow::Axis;
-use craft::ui::contract::{Bind, BodyCx, PastEnd, PlainData, SizeLimits, Tracked};
+use craft::ui::contract::{Bind, BodyCx, Gap, Pad, PadEdges, PastEnd, PlainData, ShowContainer as _, SizeLimits, Tracked};
 use craft::ui::docking::{DockConfig, DockGrid, DockHeights, DockPanels, GroupAt, HidePanels, PanelKey, PanelSpec, PanelSpecs};
+use craft::ui::layout_components::Stack;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
-use egui::{Margin, Rect, Ui, Vec2, vec2};
+use egui::{Rect, Ui, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -741,11 +742,15 @@ pub(crate) struct Jumped {
     shader: Option<&'static str>,
 }
 
-/// Room between a panel's edges and its contents
-const PANEL_BODY_MARGIN: Margin = Margin::symmetric(8, 4);
-
-/// Room around a panel of full-width list rows: none at the sides
-pub(crate) const LIST_PANEL_MARGIN: Margin = Margin::symmetric(0, 4);
+/// How a panel's body stands off its edges: the framework panel padding on every edge, or above and below only for a panel
+/// of full-width list rows. `None` for a panel with full-width content that sets its own margins.
+fn body_inset(panel: Panel) -> Option<PadEdges> {
+    match panel {
+        Panel::Properties | Panel::Tools => None,
+        Panel::History | Panel::Log => Some(PadEdges::Block),
+        _ => Some(PadEdges::All),
+    }
+}
 
 /// Height History and Log open at in a flyout, and ask for docked while their column has room
 const LIST_PANEL_HEIGHT: f32 = 400.0;
@@ -784,13 +789,20 @@ pub(crate) fn panel_body(app: &mut TextureCraftApp, ui: &mut Ui, panel: Panel, j
     }
 
     // Let panels with full-width content set their own side margins; the shelf's grid measures its own padding
-    let margin = match panel {
-        Panel::Properties | Panel::Tools => Margin::ZERO,
-        Panel::History | Panel::Log => LIST_PANEL_MARGIN,
-        _ => PANEL_BODY_MARGIN,
+    let Some(edges) = body_inset(panel) else {
+        panel_content(app, ui, panel, jumped);
+        return;
     };
 
-    egui::Frame::new().inner_margin(margin).show(ui, |ui| match panel {
+    // The dock group scrolls Display and Shader Settings, so their body takes the width and the height of its content
+    let stack = Stack::new().gap(Gap::None).pad(Pad::Regular).pad_edges(edges);
+    let stack = if matches!(panel, Panel::Display | Panel::Shader) { stack.fill_width() } else { stack.fill() };
+    stack.show(ui, |ui, _| panel_content(app, ui, panel, jumped));
+}
+
+/// The content of `panel`'s body, inside its inset
+fn panel_content(app: &mut TextureCraftApp, ui: &mut Ui, panel: Panel, jumped: &Jumped) {
+    match panel {
         Panel::MeshMapSettings => crate::bake_mode::mesh_map_settings_panel(app, ui),
         Panel::Assets => crate::shelf::body(app, ui, crate::shelf::ShelfPanel::First),
         Panel::AssetsSecond => crate::shelf::body(app, ui, crate::shelf::ShelfPanel::Second),
@@ -819,7 +831,7 @@ pub(crate) fn panel_body(app: &mut TextureCraftApp, ui: &mut Ui, panel: Panel, j
         Panel::Export => crate::export_panel::body(app, ui),
         Panel::Renderer => crate::render_mode::settings_body(app, ui),
         Panel::Viewport => {}
-    });
+    }
 }
 
 impl DockPanels<Panel> for Panels<'_> {
@@ -837,7 +849,7 @@ impl DockPanels<Panel> for Panels<'_> {
             return;
         }
         let Self { app, jumped } = self;
-        egui::Frame::new().inner_margin(PANEL_BODY_MARGIN).show(ui, |ui| match panel {
+        Stack::new().gap(Gap::None).pad(Pad::Regular).fill_width().show(ui, |ui, _| match panel {
             Panel::Display => jumped.display = crate::display_settings::strip(app, ui, cx),
             Panel::Shader => jumped.shader = crate::shader_settings::strip(app, ui, cx),
             _ => {}

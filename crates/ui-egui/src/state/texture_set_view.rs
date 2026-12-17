@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use texturecraft_engine::core::TextureSet;
 
+use crate::bake_mode::BakeSetSelection;
 use crate::texture_set_list::DescriptionMode;
 
 /// The Texture Sets list's view state for one owner, a project id and its mesh id: a state kept for one document
@@ -29,6 +30,9 @@ pub struct TextureSetView {
     /// (L-146 #63, a request at the pick), cleared once a pass has read it.
     #[serde(skip)]
     pub(crate) focus_editor: bool,
+    /// Bake Mode's Shift range of sets, read through [`BakeSetSelection::range`]
+    #[serde(skip)]
+    pub(crate) bake_selection: Option<BakeSetSelection>,
 }
 
 impl TextureSetView {

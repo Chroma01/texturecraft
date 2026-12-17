@@ -67,7 +67,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
         .chain(channels.into_iter().map(|channel| Entry::new(LayerView::Channel(channel), tr(channel.label()))))
         .collect();
     // The framework tooltip has no shortcut part, so the keymap's text carries it
-    let remove_tip = crate::keymap::tip(&app.ui.keymap, tr("Remove layer"), "layer.remove");
+    let remove_tip = app.bindings.tip(tr("Remove layer"), "layer.remove");
     let smart_open = matches!(app.ui.layer_picker, LayerPicker::SmartMaterial { .. });
 
     let mut remove = false;

@@ -87,10 +87,7 @@ fn paint_sections(app: &TextureCraftApp) -> Vec<PaintSection> {
 
 /// The jump tabs of the tool page, one per section, keyed by the section's title as the page's sections are
 pub(crate) fn tool_jump_sections(app: &TextureCraftApp) -> Vec<JumpSection<&'static str>> {
-    paint_sections(app)
-        .into_iter()
-        .map(|section| JumpSection { key: section.title(), title: section.title().into(), icon: IconSpec::svg(section.icon()) })
-        .collect()
+    paint_sections(app).into_iter().map(|section| JumpSection::new(section.title(), section.title(), IconSpec::svg(section.icon()))).collect()
 }
 
 /// The tool's header, then each section of the page with its jump target: `jumped` is the section the panel strip's

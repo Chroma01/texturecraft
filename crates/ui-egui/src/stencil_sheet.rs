@@ -209,6 +209,24 @@ fn fit(outer: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(outer.center(), vec2(width, width / aspect.max(f32::EPSILON)))
 }
 
+/// The corners of the image's square in the stencil's own space, top left first and clockwise
+const SQUARE: [(f32, f32); 4] = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
+
+/// The point of the view `rect` at (`x`, `y`) in the view's space, which runs -1 to 1 from the bottom left
+fn view_point(rect: Rect, x: f32, y: f32) -> Pos2 {
+    pos2(rect.left() + (x * 0.5 + 0.5) * rect.width(), rect.top() + (0.5 - y * 0.5) * rect.height())
+}
+
+/// The corners (top left, top right, bottom right, bottom left) of the stencil's middle copy where it sits in the view `rect`
+pub(crate) fn stencil_corners(rect: Rect, stencil: &StencilState, image_aspect: f32) -> [Pos2; 4] {
+    let (center, half_size, rotation) = stencil.placement(image_aspect, rect.width() / rect.height().max(1.0));
+    let (sine, cosine) = rotation.sin_cos();
+    SQUARE.map(|(x, y)| {
+        let (x, y) = (x * half_size[0], y * half_size[1]);
+        view_point(rect, center[0] + x * cosine - y * sine, center[1] + x * sine + y * cosine)
+    })
+}
+
 /// Paints the stencil's image where it sits in the view `rect`, `tint`ed: one copy, or every copy that reaches the view when `tiled`; returns the middle copy's corners (top left, top right, bottom right, bottom left)
 pub(crate) fn paint_stencil(
     painter: &Painter,
@@ -219,19 +237,13 @@ pub(crate) fn paint_stencil(
     tint: Color32,
     tiled: bool,
 ) -> [Pos2; 4] {
-    let aspect = rect.width() / rect.height().max(1.0);
-    let (center, half_size, rotation) = stencil.placement(image_aspect, aspect);
-    let to_screen = |x: f32, y: f32| pos2(rect.left() + (x * 0.5 + 0.5) * rect.width(), rect.top() + (0.5 - y * 0.5) * rect.height());
+    let corners = stencil_corners(rect, stencil, image_aspect);
+    let (center, half_size, rotation) = stencil.placement(image_aspect, rect.width() / rect.height().max(1.0));
+    let to_screen = |x: f32, y: f32| view_point(rect, x, y);
     let (sine, cosine) = rotation.sin_cos();
 
-    let square = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
-    let corners = square.map(|(x, y)| {
-        let (x, y) = (x * half_size[0], y * half_size[1]);
-        to_screen(center[0] + x * cosine - y * sine, center[1] + x * sine + y * cosine)
-    });
-
     let mut mesh = egui::Mesh::with_texture(texture);
-    for ((x, y), corner) in square.into_iter().zip(corners) {
+    for ((x, y), corner) in SQUARE.into_iter().zip(corners) {
         let (position, local_x, local_y) = if tiled {
             // Map view corners back into stencil space so the sampler repeats at any scale
             let (dx, dy) = (x - center[0], y - center[1]);

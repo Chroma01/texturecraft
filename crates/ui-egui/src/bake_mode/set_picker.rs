@@ -33,7 +33,7 @@ pub(crate) struct SetPicker {
 }
 
 /// Opens the picker for `purpose`, unless one is open; a sync picker starts with the sets sharing the group ticked, a copy picker with none.
-pub(crate) fn open(app: &mut TextureCraftApp, purpose: SetPickerPurpose) {
+pub(crate) fn open(app: &mut TextureCraftApp, ctx: &egui::Context, purpose: SetPickerPurpose) {
     let project = app.session.doc.project.clone();
     let chosen = project
         .texture_sets
@@ -45,7 +45,7 @@ pub(crate) fn open(app: &mut TextureCraftApp, purpose: SetPickerPurpose) {
         .collect();
     let picker = SetPicker { purpose, chosen, mesh_id: app.session.mesh_id, active: app.session.ts(), project, open: true };
     // A second open while one is showing keeps the first
-    let _ = app.framework_dialogs.open_unless_open(picker);
+    let _ = app.framework_dialogs.open_unless_open_in(ctx, picker);
 }
 
 /// Answers the picker closed in the last pass (OK runs its command) and closes an open picker whose

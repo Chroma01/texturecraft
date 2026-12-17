@@ -8,6 +8,7 @@ use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::nav_buttons::NavView;
 use texturecraft_ui_egui::state::{UiState, ViewLayout};
 use texturecraft_ui_egui::ui_state_store::UiStateStore;
+use texturecraft_ui_egui::zoom_axis::ZoomAxis;
 
 mod memory_storage;
 
@@ -136,6 +137,52 @@ fn the_2d_view_pans_and_zooms_with_its_buttons() {
     assert!(zoomed_out.zoom < zoomed_in.zoom, "dragging down zooms out");
     assert!(kept(zoomed_out.center, zoomed_in.center), "about the view's centre: {zoomed_in:?} -> {zoomed_out:?}");
     assert_eq!(harness.state().session.camera, camera, "the 3D camera stays");
+}
+
+#[test]
+fn the_scene_zoom_button_follows_the_horizontal_axis() {
+    let (mut harness, _) = app(ViewLayout::Only3D);
+    harness.state_mut().ui.prefs.zoom_axis = ZoomAxis::Horizontal;
+    let start = harness.state().session.camera.distance;
+
+    drag_button(&mut harness, "Zoom", vec2(0.0, -40.0));
+    let after_vertical_drag = harness.state().session.camera.distance;
+    drag_button(&mut harness, "Zoom", vec2(40.0, 0.0));
+
+    assert_eq!(after_vertical_drag, start, "a vertical drag does nothing on the horizontal axis");
+    assert!(harness.state().session.camera.distance < start, "dragging right moves the camera closer");
+
+    let tip = zoom_tip(&harness);
+    assert!(tip.contains("right to zoom in"), "{tip}");
+    harness.state_mut().ui.prefs.zoom_inverse = true;
+    harness.run_steps(3);
+    let inverted = zoom_tip(&harness);
+    assert!(inverted.contains("left to zoom in"), "{inverted}");
+}
+
+#[test]
+fn the_uv_zoom_button_follows_the_horizontal_axis() {
+    let (mut harness, _) = app(ViewLayout::Only2D);
+    harness.state_mut().ui.prefs.zoom_axis = ZoomAxis::Horizontal;
+    let start = harness.state().ui.uv_view.zoom;
+
+    drag_button(&mut harness, "Zoom", vec2(0.0, -40.0));
+    let after_vertical_drag = harness.state().ui.uv_view.zoom;
+    drag_button(&mut harness, "Zoom", vec2(40.0, 0.0));
+
+    assert_eq!(after_vertical_drag, start, "a vertical drag does nothing on the horizontal axis");
+    assert!(harness.state().ui.uv_view.zoom > start, "dragging right zooms in");
+    let tip = zoom_tip(&harness);
+    assert!(tip.contains("right to zoom in"), "{tip}");
+}
+
+/// The tooltip text the Zoom button is named by
+fn zoom_tip(harness: &Harness<'_, TextureCraftApp>) -> String {
+    harness
+        .query_all_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Zoom:")))
+        .filter_map(|node| node.accesskit_node().label().map(|label| label.to_string()))
+        .next()
+        .unwrap_or_default()
 }
 
 #[test]

@@ -10,17 +10,18 @@ use egui::{Pos2, Rect, Vec2};
 
 use super::view_3d::{orbit, snapped_orbit, turn_environment};
 use crate::TextureCraftApp;
+use crate::keymap::{Bindings, Mouse};
 
 /// Camera turn per point of a drag (radians)
 pub(crate) const ORBIT_RADIANS_PER_POINT: f32 = 0.008;
 
-/// Camera zoom per point of an Alt+right drag
+/// Camera zoom per point of a zoom drag
 pub(crate) const DRAG_ZOOM_PER_POINT: f32 = 0.01;
 
 /// Camera zoom per point of mouse wheel
 const WHEEL_ZOOM_PER_POINT: f32 = 0.0025;
 
-/// Environment light turn per point of a Shift+right drag (degrees)
+/// Environment light turn per point of an environment drag (degrees)
 const LIGHT_DEGREES_PER_POINT: f32 = 0.5;
 
 /// Smallest viewport the camera projects into, so a collapsed view keeps a usable aspect (points)
@@ -29,44 +30,45 @@ pub(super) const MIN_CAMERA_VIEWPORT: f32 = 16.0;
 /// How one press's drag moves the 3D camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum NavMove {
-    /// Slide the camera across the view (middle drag, Ctrl+Alt+left drag).
+    /// Slide the camera across the view (the translate bindings, the plain middle drag).
     Pan,
-    /// Turn the camera about its target (Alt+left drag, right drag).
+    /// Turn the camera about its target (the rotate binding, right drag).
     Orbit,
-    /// Turn the camera in 90° steps (Alt+Shift+left drag). `raw` is the drag's own yaw and pitch, which follow the
+    /// Turn the camera in 90° steps (the snap rotate binding). `raw` is the drag's own yaw and pitch, which follow the
     /// pointer while the camera shows the nearest step; it starts from the camera at the press's first move.
     // PLAN: the contract's `SnappedOrbit { yaw, pitch }` cannot be filled by `chord`, which has no camera to start from; the raw angles are an `Option` taken from the camera on the first move, as `orbit_snap.get_or_insert` did
     SnappedOrbit {
         /// The drag's unsnapped yaw and pitch (radians); `None` until the pointer first moves.
         raw: Option<(f32, f32)>,
     },
-    /// Move the camera nearer or farther (Alt+right drag).
+    /// Move the camera nearer or farther (the zoom binding).
     Zoom,
-    /// Turn the viewport environment (Shift+right drag).
+    /// Turn the viewport environment (the environment binding).
     TurnEnvironment,
 }
 
-/// The move a press of `button` with `mods` held starts, or `None` when the press is not a navigation chord. Shift
-/// is read before plain Alt on the left button and Alt before Shift on the right one, so Alt+Shift+left snaps and
-/// Alt+Shift+right zooms.
-pub(crate) fn chord(button: PointerButton, mods: Mods) -> Option<NavMove> {
+/// The move a press of `button` with `mods` held starts under the user's mouse bindings, or `None` when the press is not
+/// a navigation chord. A press arrives as the default button of the gesture it is bound to (`Bindings::route_buttons`),
+/// so the gesture is read from the button and the bindings together, in production's order: a pan binding, then
+/// the snapped turn before the plain one on the left button; the zoom before the environment turn before the orbit on
+/// the right one. On macOS the middle button zooms and never pans.
+pub(crate) fn chord(bindings: &Bindings, button: PointerButton, mods: Mods) -> Option<NavMove> {
+    let platform = bindings.platform();
+    let mac = platform.is_mac();
+    let held = mods.to_egui(platform);
+    let active = |gesture| bindings.mouse(gesture, held);
+    let pan = bindings.pan_button(held);
     match button {
-        PointerButton::Middle => Some(NavMove::Pan),
-
-        // Ctrl+Alt+left is "Camera translate (alt.)": it pans like the middle button
-        PointerButton::Primary if mods.alt && control_held(mods) => Some(NavMove::Pan),
-        PointerButton::Primary if mods.alt && mods.shift => Some(NavMove::SnappedOrbit { raw: None }),
-        PointerButton::Primary if mods.alt => Some(NavMove::Orbit),
-        PointerButton::Secondary if mods.alt => Some(NavMove::Zoom),
-        PointerButton::Secondary if mods.shift => Some(NavMove::TurnEnvironment),
+        PointerButton::Middle if mac => active(Mouse::Zoom).then_some(NavMove::Zoom),
+        PointerButton::Middle => (pan == Some(egui::PointerButton::Middle) || mods.is_none()).then_some(NavMove::Pan),
+        PointerButton::Primary if pan == Some(egui::PointerButton::Primary) => Some(NavMove::Pan),
+        PointerButton::Primary if active(Mouse::SnapRotate) => Some(NavMove::SnappedOrbit { raw: None }),
+        PointerButton::Primary if active(Mouse::Rotate) => Some(NavMove::Orbit),
+        PointerButton::Secondary if active(Mouse::Zoom) && !mac => Some(NavMove::Zoom),
+        PointerButton::Secondary if active(Mouse::Environment) => Some(NavMove::TurnEnvironment),
         PointerButton::Secondary => Some(NavMove::Orbit),
         _ => None,
     }
-}
-
-/// The Control key itself: `Mods` folds it into `cmd` off macOS and keeps it apart from ⌘ on macOS.
-fn control_held(mods: Mods) -> bool {
-    mods.ctrl || (mods.cmd && !cfg!(target_os = "macos"))
 }
 
 /// Moves the camera by a drag of `delta` points in the 3D view `rect`, the way `mv` moves it. A press that has not
@@ -83,7 +85,7 @@ pub(crate) fn drag(app: &mut TextureCraftApp, mv: &mut NavMove, delta: Vec2, rec
         NavMove::Pan => app.session.camera.pan(delta.x / size.y, delta.y / size.y),
         NavMove::Orbit => orbit(app, delta),
         NavMove::SnappedOrbit { raw } => snapped_orbit(app, raw, delta),
-        NavMove::Zoom => app.session.camera.zoom(-delta.y * DRAG_ZOOM_PER_POINT * app.ui.prefs.drag_zoom_scale()),
+        NavMove::Zoom => app.session.camera.zoom(app.ui.prefs.drag_zoom_in(delta) * DRAG_ZOOM_PER_POINT),
         NavMove::TurnEnvironment => turn_environment(&mut app.session, delta.x * LIGHT_DEGREES_PER_POINT),
     }
 }
@@ -186,14 +188,14 @@ mod tests {
             .build_eframe(|cc| TextureCraftApp::new(cc, session));
         h.run_steps(4);
 
-        // The order matters where two chords share a button: Ctrl before Shift before plain Alt on the left, Alt
-        // before Shift on the right
+        // Chords match their modifiers exactly: a drag with a modifier set no gesture is bound to (Alt and Shift on the
+        // right button) is the plain orbit, as in production
         let chords = [
             (PointerButton::Middle, Modifiers::NONE, Moved::Pan),
             (PointerButton::Primary, Modifiers::CTRL | Modifiers::ALT, Moved::Pan),
             (PointerButton::Primary, Modifiers::ALT | Modifiers::SHIFT, Moved::QuarterTurn),
             (PointerButton::Primary, Modifiers::ALT, Moved::Orbit),
-            (PointerButton::Secondary, Modifiers::ALT | Modifiers::SHIFT, Moved::Zoom),
+            (PointerButton::Secondary, Modifiers::ALT | Modifiers::SHIFT, Moved::Orbit),
             (PointerButton::Secondary, Modifiers::ALT, Moved::Zoom),
             (PointerButton::Secondary, Modifiers::SHIFT, Moved::Environment),
             (PointerButton::Secondary, Modifiers::NONE, Moved::Orbit),
@@ -240,6 +242,9 @@ pub(crate) struct AltNavigation {
     /// Whether it takes presses: not while a popup the app opened over the view is open, whose outside press only
     /// closes it, nor while the Move on model pad is held (as the viewport tool's own `takes` says)
     takes: bool,
+    /// The move each Alt press starts under the bindings the pass began with: the host asks before the app is free to
+    /// read them, so every Alt chord is resolved when the stand-in is built
+    moves: Vec<(PointerButton, Mods, NavMove)>,
     steps: Vec<AltStep>,
 }
 
@@ -253,14 +258,26 @@ enum AltStep {
 impl AltNavigation {
     /// The stand-in for this pass of the 3D view of `app`
     pub(crate) fn new(app: &TextureCraftApp) -> Self {
-        AltNavigation { takes: !app.properties_popup.open && !crate::move_on_model::holding(app), steps: Vec::new() }
+        let mut moves = Vec::new();
+        for button in [PointerButton::Primary, PointerButton::Middle, PointerButton::Secondary] {
+            for bits in 0..8u8 {
+                let mods = Mods { alt: true, cmd: bits & 1 != 0, ctrl: bits & 2 != 0, shift: bits & 4 != 0 };
+                moves.extend(chord(&app.bindings, button, mods).map(|mv| (button, mods, mv)));
+            }
+        }
+        AltNavigation { takes: !app.properties_popup.open && !crate::move_on_model::holding(app), moves, steps: Vec::new() }
+    }
+
+    fn chord(moves: &[(PointerButton, Mods, NavMove)], button: PointerButton, mods: Mods) -> Option<NavMove> {
+        moves.iter().find(|(held, with, _)| *held == button && *with == mods).map(|(.., mv)| *mv)
     }
 
     /// Moves the camera of the 3D view `rect` by the steps the host gave the stand-in this pass.
     pub(crate) fn apply(self, app: &mut TextureCraftApp, rect: Rect) {
+        let moves = self.moves;
         for step in self.steps {
             match step {
-                AltStep::Press { button, mods, at } => app.viewport_tool.alt_navigation = chord(button, mods).map(|mv| (mv, at)),
+                AltStep::Press { button, mods, at } => app.viewport_tool.alt_navigation = Self::chord(&moves, button, mods).map(|mv| (mv, at)),
                 AltStep::Move(at) => {
                     if let Some((mut mv, last)) = app.viewport_tool.alt_navigation.take() {
                         drag(app, &mut mv, at - last, rect);
@@ -275,7 +292,13 @@ impl AltNavigation {
 
 impl CanvasTool for AltNavigation {
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
-        self.takes && mods.alt && chord(button, mods).is_some()
+        self.takes && mods.alt && Self::chord(&self.moves, button, mods).is_some()
+    }
+
+    /// A camera chord pressed during a plain tool drag takes the drag over: the stroke ends where it is and the camera
+    /// moves for the rest of the press, as production hands a tool drag to the camera
+    fn takes_over(&self, button: PointerButton, mods: Mods) -> bool {
+        self.takes(button, mods)
     }
 
     /// The Alt orbit, pan and zoom only move the camera, so a popup stays open over them (L-156c)

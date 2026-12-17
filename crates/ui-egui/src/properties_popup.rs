@@ -27,9 +27,9 @@ pub struct PropertiesPopup {
     pub bounds: Rect,
 }
 
-/// Opens the popup on a plain right click in a view: `context` is the view's canvas menu request of this pass, which
-/// the tool host raises for a secondary press its tool did not take. Right drags the tool takes and modified clicks
-/// keep their gestures.
+/// Opens the popup on a right click in a view that the context binding names: `context` is the view's canvas menu
+/// request of this pass, which the tool host raises for a secondary press its tool did not take. Right drags the tool
+/// takes keep their gestures.
 pub(crate) fn open_on_right_click(app: &mut TextureCraftApp, context: Option<ContextRequest>, view: Rect, gesture_key_held: bool) {
     let free = app.ui.mode == Mode::Painting
         && !app.properties_popup.open
@@ -38,8 +38,10 @@ pub(crate) fn open_on_right_click(app: &mut TextureCraftApp, context: Option<Con
         && !gesture_key_held
         && !app.picking_focus_distance
         && app.generator_point_pick.is_none();
-    let Some(request) = context.filter(|request| request.source == ContextSource::Pointer && request.mods == Default::default()) else { return };
-    if free {
+    let Some(request) = context.filter(|request| request.source == ContextSource::Pointer) else { return };
+    // The binding decides which right click opens it: a rebound context chord arrives as a secondary press with its own modifiers
+    let held = request.mods.to_egui(app.bindings.platform());
+    if free && app.bindings.mouse(crate::keymap::Mouse::Context, held) {
         app.properties_popup = PropertiesPopup { open: true, at: request.at, bounds: view };
     }
 }

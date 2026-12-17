@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::behavior::{ColumnKey, ColumnWidth, Selection, keyed};
@@ -55,16 +56,86 @@ enum RowEdit {
 
 /// Opens the dialog with an empty list (an open dialog stays as it is) and closes Project Configuration.
 pub(crate) fn open(app: &mut TextureCraftApp, ctx: &egui::Context) {
+    app.framework_dialogs.cancel::<crate::project_config::ProjectConfigDialog>(ctx);
+    dialog_for_project(app);
+}
+
+/// The dialog of the open project: one opened for another project is replaced by an empty one.
+fn dialog_for_project(app: &mut TextureCraftApp) -> &mut ImportResources {
     static NEXT_OPENING_ID: AtomicU64 = AtomicU64::new(1);
 
-    app.framework_dialogs.cancel::<crate::project_config::ProjectConfigDialog>(ctx);
-    if app.ui.windows.import_resources.is_none() {
-        app.ui.windows.import_resources = Some(ImportResources {
-            project: app.session.project_id,
-            opening_id: NEXT_OPENING_ID.fetch_add(1, Ordering::Relaxed),
-            ..ImportResources::default()
-        });
+    let project = app.session.project_id;
+    let dialog = &mut app.ui.windows.import_resources;
+    if dialog.as_ref().is_some_and(|window| window.project != project) {
+        *dialog = None;
     }
+
+    dialog.get_or_insert_with(|| ImportResources { project, opening_id: NEXT_OPENING_ID.fetch_add(1, Ordering::Relaxed), ..ImportResources::default() })
+}
+
+/// Queue loose desktop images, announcing at most one rejection across the drop's image groups
+pub(crate) fn queue_dropped_images(app: &mut TextureCraftApp, paths: Vec<PathBuf>, rejection_announced: &mut bool) {
+    if paths.is_empty() {
+        return;
+    }
+
+    if !app.session.project_open {
+        if !*rejection_announced {
+            app.toast(tr("No project is open"), true);
+            *rejection_announced = true;
+        }
+
+        return;
+    }
+
+    let window = dialog_for_project(app);
+    window.filter = None;
+    add_paths(window, paths, ResourceUsage::Texture);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn announce_drop_additions(app: &mut TextureCraftApp, queue_before_drop: Option<(u64, usize)>) {
+    let Some(window) = app.ui.windows.import_resources.as_ref().filter(|window| window.project == app.session.project_id) else { return };
+
+    // A replacement dialog starts with an empty queue for this count
+    let previous_row_count = queue_before_drop.filter(|(opening_id, _)| *opening_id == window.opening_id).map_or(0, |(_, row_count)| row_count);
+    let message = match window.rows.len().saturating_sub(previous_row_count) {
+        0 => return,
+        1 => tr("Queued 1 file for import").to_owned(),
+        count => trf("Queued {count} files for import", &[("count", &count)]),
+    };
+
+    app.toast(message, false);
+}
+
+fn add_paths(window: &mut ImportResources, paths: Vec<PathBuf>, usage: ResourceUsage) {
+    // For one or two paths, scanning the rows costs less than building an index
+    const LINEAR_LOOKUP_LIMIT: usize = 2;
+    if paths.len() <= LINEAR_LOOKUP_LIMIT {
+        for path in paths {
+            if !window.rows.iter().any(|row| row.path == path) {
+                push_row(window, path, usage);
+            }
+        }
+
+        return;
+    }
+
+    // The index borrows paths so the new rows can take ownership without cloning them
+    let mut seen_paths: HashSet<_> = window.rows.iter().map(|row| row.path.as_path()).collect();
+    let new_path_flags: Vec<_> = paths.iter().map(|path| seen_paths.insert(path.as_path())).collect();
+    drop(seen_paths);
+
+    let new_paths: Vec<_> = paths.into_iter().zip(new_path_flags).filter_map(|(path, is_new)| is_new.then_some(path)).collect();
+    window.rows.reserve(new_paths.len());
+    for path in new_paths {
+        push_row(window, path, usage);
+    }
+}
+
+fn push_row(window: &mut ImportResources, path: PathBuf, usage: ResourceUsage) {
+    window.rows.push(ImportRow { id: window.next_row, path, prefix: String::new(), usage });
+    window.next_row += 1;
 }
 
 fn extension_of(row: &ImportRow) -> Option<&str> {
@@ -111,6 +182,11 @@ fn apply_usage(window: &mut ImportResources, id: u64, usage: ResourceUsage) {
 
 /// Shows the dialog while it is open and runs what it asked for.
 pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
+    // Let the active form finish before showing images queued by an external drop
+    if app.framework_dialogs.is_open::<crate::pbr_import::PbrImportDialog>() || app.framework_dialogs.is_open::<crate::project_config::ProjectConfigDialog>() {
+        return;
+    }
+
     let Some(mut window) = app.ui.windows.import_resources.take() else { return };
 
     // Files chosen for another project cannot be imported here
@@ -253,14 +329,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
         app.ask_file(PickRequest::open_many("resources").filter(tr("Resources"), &extensions), Bound::Project, move |app, paths| {
             let Some(stored) = app.ui.windows.import_resources.as_mut().filter(|stored| stored.opening_id == opening_id) else { return };
 
-            for path in paths {
-                if stored.rows.iter().any(|row| row.path == path) {
-                    continue;
-                }
-
-                stored.rows.push(ImportRow { id: stored.next_row, path, prefix: String::new(), usage: ResourceUsage::Undefined });
-                stored.next_row += 1;
-            }
+            add_paths(stored, paths, ResourceUsage::Undefined);
         });
     }
 

@@ -14,7 +14,7 @@ use texturecraft_engine::Tool;
 use texturecraft_engine::geom::glam::{Vec2, Vec3};
 use texturecraft_engine::paint::{BrushAlpha, BrushSettings};
 
-use super::paint_tool::{CLONE_SOURCE_KEY, Gesture, PICK_LAYER_KEY, ViewTarget, brush_tool, tool_acts};
+use super::paint_tool::{Gesture, ViewTarget, brush_tool, clone_source_held, layer_pick_held, tool_acts};
 use crate::TextureCraftApp;
 use crate::i18n::tr;
 use crate::viewport::project;
@@ -30,7 +30,7 @@ const MIN_RING_HARDNESS: f32 = 0.05;
 /// pointer over the model in the 3D view (where [`paint`] draws the outline), and the hidden pointer while a Ctrl+drag
 /// changes the brush (its outline stays at the press). The system pointer stays where the outline does not apply: a
 /// tool that cannot act or does not paint with the brush, the Path tool, a waiting pick, a held Move on model, Alt
-/// (the view chords), V in the 2D view (the clone source pick) and R in the 3D view (the layer pick).
+/// (the view chords), the clone source hold in the 2D view and the layer pick hold in the 3D view.
 pub(crate) fn cursor(app: &TextureCraftApp, target: ViewTarget, cx: &ToolContext<'_>, view: &CanvasView) -> Cursor {
     if app.viewport_tool.resize.active() {
         return Cursor::Painted(PaintedCursor::Hidden);
@@ -67,9 +67,10 @@ pub(crate) fn cursor(app: &TextureCraftApp, target: ViewTarget, cx: &ToolContext
 fn outline_shown(app: &TextureCraftApp, target: ViewTarget, cx: &ToolContext<'_>) -> bool {
     let tool = app.session.tool.tool;
     let pick_waiting = app.screen_pick.armed().is_some() || app.picking_id_color.is_some();
+    let held = |chord: &craft::keymap::Chord, also| cx.held_chord(chord, also);
     let key_held = match target {
-        ViewTarget::Scene => cx.held(PICK_LAYER_KEY),
-        ViewTarget::Uv => cx.held(CLONE_SOURCE_KEY),
+        ViewTarget::Scene => layer_pick_held(app, &held),
+        ViewTarget::Uv => clone_source_held(app, &held),
     };
     tool_acts(app) && brush_tool(tool) && tool != Tool::Path && !pick_waiting && app.moving_on_model.is_none() && !cx.mods.alt && !key_held
 }

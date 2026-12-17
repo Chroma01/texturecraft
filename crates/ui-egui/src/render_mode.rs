@@ -19,6 +19,7 @@ use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as 
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout::Placed;
+use craft::ui::layout_components::Row;
 use craft::ui::primitives::{Draw, HAlign, PaintShape, TextRun};
 // PLAN: assumed `pass_elapsed(ctx: &egui::Context) -> f64` (seconds since the viewport's previous pass, 0 on a frame's later passes), from controls-w4's ui-contract runtime/frame.rs
 use craft::ui::runtime::frame::pass_elapsed;
@@ -1148,7 +1149,7 @@ pub(crate) fn card<'c>(app: &'c TextureCraftApp, out: &'c mut Option<CardEdit>) 
         }
 
         Progress::new(samples as f32 / max as f32).show(ui);
-        ui.horizontal(|ui| {
+        Row::new().show(ui, |ui, _| {
             edit.max_samples = count_field(ui, tr("Samples"), settings.max_samples, texturecraft_render::trace::MAX_TRACE_SAMPLES);
             edit.bounces = count_field(ui, tr("Bounces"), settings.bounces, texturecraft_render::trace::MAX_BOUNCES);
         });

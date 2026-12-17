@@ -103,6 +103,25 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
 }
 
 #[test]
+fn replacing_the_project_through_the_command_discards_a_pending_pbr_import() {
+    let dir = TempDir::new("new-project-pending-pbr");
+    let mut h = harness();
+    let form = NewProject { file: Some(mesh_file(&dir, TILE_1002_QUAD)), resolution: 128, ..NewProject::default() };
+    let params = create_command(&form).unwrap();
+    let color_map = dir.join("pending_basecolor.png");
+    image::RgbaImage::new(4, 4).save(&color_map).unwrap();
+    control(&mut h, "ui.pbr.open", json!({"files": [color_map]}));
+    h.run_steps(3);
+    assert!(h.query_all_by_role_and_label(Role::Dialog, "Import PBR Textures").next().is_some(), "the PBR import is open");
+
+    assert!(h.state_mut().run("file.new", params).is_some());
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.doc.project.name, "tiles");
+    assert!(h.query_by_label("Import PBR Textures").is_none(), "a replacement cannot keep the previous project's pending import");
+}
+
+#[test]
 fn the_menu_opens_a_fresh_form_after_cancel() {
     let mut h = harness();
     set(&mut h, "file", json!("/old/mesh.obj"));

@@ -240,8 +240,8 @@ fn an_effect_rows_blending_options_reach_every_channel() {
     assert!(!harness.get_by_label("Paste channel blending").accesskit_node().is_disabled(), "a copy can be pasted");
 }
 
-/// Alt+Up and Alt+Down (the default keys of `effect.moveUp` and `effect.moveDown`) move the selected effect one place in
-/// its stack; at its end it stays
+/// Alt+Up and Alt+Down, bound to `effect.moveUp` and `effect.moveDown`, move the selected effect one place in its stack;
+/// at its end it stays
 #[test]
 fn alt_up_and_down_move_the_selected_effect() {
     let mut session = texturecraft_engine::sample_session(256, 64).unwrap();
@@ -265,6 +265,9 @@ fn alt_up_and_down_move_the_selected_effect() {
     super::layer_row(&harness, "Effect A").click();
     harness.run_steps(3);
 
+    harness.state_mut().ui.keymap.insert("effect.moveUp".into(), "Alt+Up".into());
+    harness.state_mut().ui.keymap.insert("effect.moveDown".into(), "Alt+Down".into());
+    harness.run_steps(2);
     press(&mut harness, egui::Key::ArrowUp);
     assert_eq!(order(&harness), [b, a, c], "Alt+Up moves the selected effect one place up");
     press(&mut harness, egui::Key::ArrowUp);

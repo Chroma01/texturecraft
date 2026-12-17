@@ -2,12 +2,12 @@
 //! Save / Export are downloads; on the desktop, the same calls ask the host's file picker and run
 //! the path-based engine commands (`file.open`, `file.saveAs`, `file.exportTextures`).
 //!
-//! Picks go through the host's `Files` service (`file_dialogs.rs`). A browser drop is
-//! asynchronous: its bytes wait in an inbox until [`poll`] (called every frame) loads them.
-
-use std::sync::{Mutex, PoisonError};
+//! Picks go through the host's `Files` service (`file_dialogs.rs`). Files dropped on the window arrive
+//! through the framework's file drop target ([`DropPolicy`], [`dropped_files`]); a browser drop
+//! arrives with its bytes.
 
 use craft::host::PickRequest;
+use craft::ui::contract::{OsFile, OsFiles};
 use texturecraft_engine::Session;
 use texturecraft_engine::core::PROJECT_EXT;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -34,17 +34,6 @@ pub const MATERIAL_EXTS: &[&str] = &["tcmat", "mcmat", "mcraft"];
 
 /// Texture size of a project made from an opened mesh (smaller on the single-threaded web).
 const MESH_RESOLUTION: u32 = if cfg!(target_arch = "wasm32") { 1024 } else { 2048 };
-
-/// Files dropped in the browser, waiting for the next frame: (file name, bytes).
-static INBOX: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
-
-/// Load files dropped since the last frame. Call once per frame.
-pub fn poll(app: &mut TextureCraftApp) {
-    let dropped = std::mem::take(&mut *INBOX.lock().unwrap_or_else(PoisonError::into_inner));
-    for (name, bytes) in dropped {
-        load(app, &name, bytes);
-    }
-}
 
 /// Bake mode's mesh pick: one cage, or several high-definition meshes.
 fn bake_mesh_request(cage: bool) -> PickRequest {
@@ -168,39 +157,99 @@ pub fn load(app: &mut TextureCraftApp, name: &str, bytes: Vec<u8>) {
     }
 }
 
-/// A file dropped on the window: images import as resources, anything else opens.
-pub fn dropped(app: &mut TextureCraftApp, ctx: &egui::Context, file: &egui::DroppedFileHandle) {
+/// What the window's file drop takes. Project Configuration holds the window while it is open: only images
+/// reach through it, to the Import Resources queue behind it. Otherwise the window takes any file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DropPolicy {
+    held: bool,
+}
+
+impl DropPolicy {
+    /// The policy for the app's state in this pass.
+    pub(crate) fn of(app: &TextureCraftApp) -> Self {
+        // Project Configuration is a desktop dialog: the browser build has none to hold the window.
+        #[cfg(not(target_arch = "wasm32"))]
+        let held = app.framework_dialogs.is_open::<crate::project_config::ProjectConfigDialog>();
+        #[cfg(target_arch = "wasm32")]
+        let held = {
+            let _ = app;
+            false
+        };
+        DropPolicy { held }
+    }
+
+    /// Whether the window's drop target also takes files while a modal holds the window (desktop only: the
+    /// browser has no Import Resources queue).
+    pub(crate) fn under_modal(self) -> bool {
+        self.held && cfg!(not(target_arch = "wasm32"))
+    }
+
+    /// Whether the window takes `file` under this policy.
+    pub(crate) fn takes(self, file: &OsFile) -> bool {
+        !self.held || is_image_path(file.path.as_deref().unwrap_or_else(|| std::path::Path::new(&file.name)))
+    }
+}
+
+fn is_image_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| IMAGE_EXTS.iter().any(|image| extension.eq_ignore_ascii_case(image)))
+}
+
+/// The files the window's drop target took in this pass. A desktop file is a path; a browser file carries its bytes.
+pub(crate) fn dropped_files(app: &mut TextureCraftApp, policy: DropPolicy, files: &OsFiles) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = ctx;
-        let path = file.path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let path = path.display().to_string();
-        if MATERIAL_EXTS.contains(&ext.as_str()) {
-            app.run("material.load", serde_json::json!({ "path": path }));
-        } else if IMAGE_EXTS.contains(&ext.as_str()) {
-            if let Some(r) = app.run("resource.import", serde_json::json!({ "path": path })) {
-                let name = r.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
-                app.ui.dock.focus(crate::docking::Panel::Assets);
-                app.toast(trf("Imported {name}", &[("name", &name)]), false);
-            }
-        } else {
-            crate::windows::open_path(app, &path);
+        let paths: Vec<_> = files.files.iter().filter(|file| policy.takes(file)).filter_map(|file| file.path.clone()).collect();
+        if paths.is_empty() {
+            return;
         }
+
+        // Images accepted by a held window join the resource queue without opening a PBR dialog
+        if policy.held {
+            dropped_paths(app, paths);
+            return;
+        }
+
+        // Folders, archives and groups of named PBR maps get first choice of files
+        let pbr_indices = crate::pbr_import::dropped(app, &paths);
+        let loose_paths = paths.into_iter().enumerate().filter_map(|(index, path)| pbr_indices.binary_search(&index).is_err().then_some(path));
+        dropped_paths(app, loose_paths);
     }
     #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        let (file, ctx) = (file.clone(), ctx.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            let name = file.path().display().to_string();
-            match file.bytes_async().await {
-                Ok(bytes) => INBOX.lock().unwrap_or_else(PoisonError::into_inner).push((name, bytes)),
-                Err(e) => log::warn!("couldn't read dropped file {name}: {e}"),
-            }
-            ctx.request_repaint();
-        });
+    for file in files.files.iter().filter(|file| policy.takes(file)) {
+        match &file.bytes {
+            Some(bytes) => load(app, &file.name, bytes.to_vec()),
+            None => log::warn!("couldn't read dropped file {}", file.name),
+        }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+    let queue_before_drop = app.ui.windows.import_resources.as_ref().map(|window| (window.opening_id, window.rows.len()));
+
+    let mut rejection_announced = false;
+    let mut images = Vec::new();
+
+    for path in paths {
+        if is_image_path(&path) {
+            images.push(path);
+            continue;
+        }
+
+        // A project file can replace the project that owns the queued images
+        crate::import_resources::queue_dropped_images(app, std::mem::take(&mut images), &mut rejection_announced);
+
+        let display_path = path.display().to_string();
+        let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("");
+        if MATERIAL_EXTS.iter().any(|material| extension.eq_ignore_ascii_case(material)) {
+            app.run("material.load", serde_json::json!({ "path": display_path }));
+        } else {
+            crate::windows::open_path(app, &display_path);
+        }
+    }
+
+    crate::import_resources::queue_dropped_images(app, images, &mut rejection_announced);
+    crate::import_resources::announce_drop_additions(app, queue_before_drop);
 }
 
 /// The project's download / suggested file name.

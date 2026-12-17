@@ -1,5 +1,6 @@
 use super::Edits;
 use crate::i18n::tr;
+use craft::behavior::Mixed;
 use craft::ui::contract::Show as _;
 use craft::ui::display::Text;
 use egui::Ui;
@@ -39,7 +40,8 @@ pub(super) fn show(ui: &mut Ui, edits: &mut Edits, map: BakedMap, settings: &mut
     }
 }
 
-/// A map's controls; on `restore` only its parameters go back to the defaults
+/// A map's controls, their fields under the map's parameters in the settings patch; on `restore` only its parameters
+/// go back to the defaults
 fn parameters<T: Default + Serialize>(
     ui: &mut Ui,
     edits: &mut Edits,
@@ -48,7 +50,7 @@ fn parameters<T: Default + Serialize>(
     restore: bool,
     controls: impl FnOnce(&mut Ui, &mut Edits, &mut T),
 ) -> Option<Value> {
-    controls(ui, edits, parameters);
+    edits.prefixed(format!("maps.{map_key}.parameters"), |edits| controls(ui, edits, parameters));
     if restore {
         *parameters = T::default();
         return Some(json!({"maps": {map_key: {"parameters": parameters}}}));
@@ -60,6 +62,7 @@ fn parameters<T: Default + Serialize>(
 fn id(ui: &mut Ui, edits: &mut Edits, settings: &mut IdSettings) {
     edits.choice(
         ui,
+        "source",
         tr("Color Source"),
         &mut settings.source,
         &[
@@ -76,6 +79,7 @@ fn id(ui: &mut Ui, edits: &mut Edits, settings: &mut IdSettings) {
     edits.dependent(ui, generates_colors, tr("Generated colors"), |edits, ui| {
         edits.choice(
             ui,
+            "generator",
             tr("Color Generator"),
             &mut settings.generator,
             &[(IdColorGenerator::Random, tr("Random")), (IdColorGenerator::HueShift, tr("Hue Shift")), (IdColorGenerator::Grayscale, tr("Grayscale"))],
@@ -84,41 +88,54 @@ fn id(ui: &mut Ui, edits: &mut Edits, settings: &mut IdSettings) {
 }
 
 fn rays(ui: &mut Ui, edits: &mut Edits, settings: &mut RaySettings) {
-    edits.integer(ui, tr("Secondary Rays"), &mut settings.rays, 1..=MAX_SECONDARY_RAYS);
-    edits.number(ui, tr("Min Occluder Distance"), &mut settings.min_distance, SHORTEST_DISTANCE..=1.0, 5);
+    edits.integer(ui, "rays.rays", tr("Secondary Rays"), &mut settings.rays, 1..=MAX_SECONDARY_RAYS);
+    edits.number(ui, "rays.min_distance", tr("Min Occluder Distance"), &mut settings.min_distance, SHORTEST_DISTANCE..=1.0, 5);
     edits.number(
         ui,
+        "rays.max_distance",
         tr("Max Occluder Distance"),
         &mut settings.max_distance,
         SHORTEST_DISTANCE..=if settings.relative_to_bounding_box { 1.0 } else { 10.0 },
         5,
     );
-    if edits.check(ui, tr("Relative to Bounding Box"), &mut settings.relative_to_bounding_box) && settings.relative_to_bounding_box {
+    // Over a range each set keeps its own distance where it fits
+    if edits.check(ui, "rays.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut settings.relative_to_bounding_box)
+        && settings.relative_to_bounding_box
+        && !edits.in_range()
+    {
         settings.max_distance = settings.max_distance.min(1.0);
     }
-    edits.number(ui, tr("Spread Angle"), &mut settings.spread, 0.0..=180.0, 0);
-    edits.choice(ui, tr("Distribution"), &mut settings.distribution, &[(RayDistribution::Uniform, tr("Uniform")), (RayDistribution::Cosine, tr("Cosine"))]);
+    edits.number(ui, "rays.spread", tr("Spread Angle"), &mut settings.spread, 0.0..=180.0, 0);
+    edits.choice(
+        ui,
+        "rays.distribution",
+        tr("Distribution"),
+        &mut settings.distribution,
+        &[(RayDistribution::Uniform, tr("Uniform")), (RayDistribution::Cosine, tr("Cosine"))],
+    );
 }
 
 fn backface(ui: &mut Ui, edits: &mut Edits, settings: &mut BackfaceMode) {
     edits.choice(
         ui,
+        "ignore_backface",
         tr("Ignore Backface"),
         settings,
         &[(BackfaceMode::Never, tr("Never")), (BackfaceMode::Always, tr("Always")), (BackfaceMode::ByMeshName, tr("By Mesh Name"))],
     );
 }
 
-fn occlusion(ui: &mut Ui, edits: &mut Edits, label: &'static str, settings: &mut SelfOcclusion) {
-    edits.choice(ui, label, settings, &[(SelfOcclusion::Always, tr("Always")), (SelfOcclusion::SameMeshName, tr("Only Same Mesh Name"))]);
+fn occlusion(ui: &mut Ui, edits: &mut Edits, field: &str, label: &'static str, settings: &mut SelfOcclusion) {
+    edits.choice(ui, field, label, settings, &[(SelfOcclusion::Always, tr("Always")), (SelfOcclusion::SameMeshName, tr("Only Same Mesh Name"))]);
 }
 
 fn ambient_occlusion(ui: &mut Ui, edits: &mut Edits, settings: &mut AmbientOcclusionSettings) {
     rays(ui, edits, &mut settings.rays);
     backface(ui, edits, &mut settings.ignore_backface);
-    occlusion(ui, edits, tr("Self Occlusion"), &mut settings.self_occlusion);
+    occlusion(ui, edits, "self_occlusion", tr("Self Occlusion"), &mut settings.self_occlusion);
     edits.choice(
         ui,
+        "attenuation",
         tr("Attenuation"),
         &mut settings.attenuation,
         &[
@@ -127,71 +144,87 @@ fn ambient_occlusion(ui: &mut Ui, edits: &mut Edits, settings: &mut AmbientOcclu
             (AmbientOcclusionAttenuation::Linear, tr("Linear")),
         ],
     );
-    edits.check(ui, tr("Ground Plane"), &mut settings.ground_plane.enabled);
+    edits.check(ui, "ground_plane.enabled", tr("Ground Plane"), &mut settings.ground_plane.enabled);
     let ground_plane = settings.ground_plane.enabled;
     edits.dependent(ui, ground_plane, tr("Ground plane settings"), |edits, ui| {
-        edits.number(ui, tr("Ground Plane Offset"), &mut settings.ground_plane.offset, 0.0..=100.0, 2);
+        edits.number(ui, "ground_plane.offset", tr("Ground Plane Offset"), &mut settings.ground_plane.offset, 0.0..=100.0, 2);
     });
 }
 
 fn curvature(ui: &mut Ui, edits: &mut Edits, settings: &mut CurvatureSettings) {
     edits.choice(
         ui,
+        "method",
         tr("Method"),
         &mut settings.method,
         &[(CurvatureMethod::Mesh, tr("Generate from Mesh")), (CurvatureMethod::NormalMap, tr("Generate from Normal Map"))],
     );
     match settings.method {
         CurvatureMethod::NormalMap => {
-            edits.number(ui, tr("Details"), &mut settings.normal_map.details, 0.0..=1.0, 2);
-            edits.check(ui, tr("Enable Seams"), &mut settings.normal_map.enable_seams);
+            edits.number(ui, "normal_map.details", tr("Details"), &mut settings.normal_map.details, 0.0..=1.0, 2);
+            edits.check(ui, "normal_map.enable_seams", tr("Enable Seams"), &mut settings.normal_map.enable_seams);
             let seams = settings.normal_map.enable_seams;
             edits.dependent(ui, seams, tr("Seam settings"), |edits, ui| {
-                edits.number(ui, tr("Seams Intensity"), &mut settings.normal_map.seams_intensity, 0.0..=1.0, 2);
+                edits.number(ui, "normal_map.seams_intensity", tr("Seams Intensity"), &mut settings.normal_map.seams_intensity, 0.0..=1.0, 2);
             });
         }
         CurvatureMethod::Mesh => {
             let mesh = &mut settings.mesh;
-            edits.integer(ui, tr("Secondary Rays"), &mut mesh.rays, 1..=MAX_SECONDARY_RAYS);
-            edits.number(ui, tr("Sampling Radius"), &mut mesh.sampling_radius, SHORTEST_DISTANCE..=if mesh.relative_to_bounding_box { 10.0 } else { 1.0 }, 5);
-            if edits.check(ui, tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box) && !mesh.relative_to_bounding_box {
+            edits.integer(ui, "mesh.rays", tr("Secondary Rays"), &mut mesh.rays, 1..=MAX_SECONDARY_RAYS);
+            edits.number(
+                ui,
+                "mesh.sampling_radius",
+                tr("Sampling Radius"),
+                &mut mesh.sampling_radius,
+                SHORTEST_DISTANCE..=if mesh.relative_to_bounding_box { 10.0 } else { 1.0 },
+                5,
+            );
+            // Over a range each set keeps its own radius where it fits
+            if edits.check(ui, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box)
+                && !mesh.relative_to_bounding_box
+                && !edits.in_range()
+            {
                 mesh.sampling_radius = mesh.sampling_radius.min(1.0);
             }
-            occlusion(ui, edits, tr("Self Intersection"), &mut mesh.self_intersection);
-            edits.check(ui, tr("Auto Tonemapping (per UV Tile)"), &mut mesh.auto_tonemapping);
+            occlusion(ui, edits, "mesh.self_intersection", tr("Self Intersection"), &mut mesh.self_intersection);
+            edits.check(ui, "mesh.auto_tonemapping", tr("Auto Tonemapping (per UV Tile)"), &mut mesh.auto_tonemapping);
             let manual_bounds = !mesh.auto_tonemapping;
             edits.dependent(ui, manual_bounds, tr("Value bounds"), |edits, ui| {
-                edits.number(ui, tr("Value Bounds Min"), &mut mesh.value_min, -10.0..=10.0, 2);
-                edits.number(ui, tr("Value Bounds Max"), &mut mesh.value_max, -10.0..=10.0, 2);
+                edits.number(ui, "mesh.value_min", tr("Value Bounds Min"), &mut mesh.value_min, -10.0..=10.0, 2);
+                edits.number(ui, "mesh.value_max", tr("Value Bounds Max"), &mut mesh.value_max, -10.0..=10.0, 2);
             });
         }
     }
 }
 
 fn position(ui: &mut Ui, edits: &mut Edits, settings: &mut PositionSettings) {
-    // Axis selection applies only in One Axis mode
+    // Axis selection applies only in One Axis mode. The mode goes to the command, which keeps each set's own axis and
+    // gives X to a set on all axes
     let mut one_axis = settings.axis != PositionAxis::All;
-    edits.choice(ui, tr("Mode"), &mut one_axis, &[(false, tr("All Axis")), (true, tr("One Axis"))]);
-    if one_axis && settings.axis == PositionAxis::All {
-        settings.axis = PositionAxis::X;
-    } else if !one_axis {
-        settings.axis = PositionAxis::All;
+    let all = json!(PositionAxis::All);
+    let mixed_mode = edits.any_other("axis", |axis| (axis != &all) != one_axis);
+    let shown = if mixed_mode { Mixed::Mixed } else { Mixed::Same(one_axis) };
+    if edits.pick(ui, tr("Mode"), shown, &mut one_axis, &[(false, tr("All Axis")), (true, tr("One Axis"))]) {
+        edits.set_position_mode(one_axis);
     }
     edits.dependent(ui, one_axis, tr("Axis settings"), |edits, ui| {
-        let mut axis = if one_axis { settings.axis } else { PositionAxis::X };
-        edits.choice(ui, tr("Axis"), &mut axis, &[(PositionAxis::X, "X"), (PositionAxis::Y, "Y"), (PositionAxis::Z, "Z")]);
-        if one_axis {
+        let mut axis = if settings.axis == PositionAxis::All { PositionAxis::X } else { settings.axis };
+        let shown = if edits.is_mixed("axis", axis) { Mixed::Mixed } else { Mixed::Same(axis) };
+        if edits.pick(ui, tr("Axis"), shown, &mut axis, &[(PositionAxis::X, "X"), (PositionAxis::Y, "Y"), (PositionAxis::Z, "Z")]) {
             settings.axis = axis;
+            edits.set("axis", axis);
         }
     });
     edits.choice(
         ui,
+        "normalization",
         tr("Normalization Type"),
         &mut settings.normalization,
         &[(PositionMode::BoundingBox, tr("BBox")), (PositionMode::BoundingSphere, tr("BSphere")), (PositionMode::None, tr("None"))],
     );
     edits.choice(
         ui,
+        "scale",
         tr("Normalization Scale"),
         &mut settings.scale,
         &[(PositionNormalizationScale::PerMaterial, tr("Per Material")), (PositionNormalizationScale::FullScene, tr("Full Scene"))],
@@ -200,9 +233,10 @@ fn position(ui: &mut Ui, edits: &mut Edits, settings: &mut PositionSettings) {
 
 fn thickness(ui: &mut Ui, edits: &mut Edits, settings: &mut ThicknessSettings) {
     rays(ui, edits, &mut settings.rays);
-    occlusion(ui, edits, tr("Self Occlusion"), &mut settings.self_occlusion);
+    occlusion(ui, edits, "self_occlusion", tr("Self Occlusion"), &mut settings.self_occlusion);
     edits.choice(
         ui,
+        "normalization",
         tr("Normalization"),
         &mut settings.normalization,
         &[
@@ -216,6 +250,7 @@ fn thickness(ui: &mut Ui, edits: &mut Edits, settings: &mut ThicknessSettings) {
 fn height(ui: &mut Ui, edits: &mut Edits, settings: &mut HeightSettings) {
     edits.choice(
         ui,
+        "normalization",
         tr("Normalization"),
         &mut settings.normalization,
         &[
@@ -227,12 +262,12 @@ fn height(ui: &mut Ui, edits: &mut Edits, settings: &mut HeightSettings) {
     );
     let manual = settings.normalization == HeightNormalization::Manual;
     edits.dependent(ui, manual, tr("Manual scaling"), |edits, ui| {
-        edits.number(ui, tr("Scaling Divisor"), &mut settings.scaling_divisor, SHORTEST_DISTANCE..=100.0, 5);
+        edits.number(ui, "scaling_divisor", tr("Scaling Divisor"), &mut settings.scaling_divisor, SHORTEST_DISTANCE..=100.0, 5);
     });
 }
 
 fn bent_normal(ui: &mut Ui, edits: &mut Edits, settings: &mut BentNormalSettings) {
     rays(ui, edits, &mut settings.rays);
     backface(ui, edits, &mut settings.ignore_backface);
-    occlusion(ui, edits, tr("Self Occlusion"), &mut settings.self_occlusion);
+    occlusion(ui, edits, "self_occlusion", tr("Self Occlusion"), &mut settings.self_occlusion);
 }

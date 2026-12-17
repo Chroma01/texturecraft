@@ -26,6 +26,7 @@ use crate::file_dialogs::Bound;
 use crate::i18n::{LANGUAGES, SYSTEM_LANGUAGE, n_, tr, trf};
 use crate::project_form::NOT_AVAILABLE;
 use crate::state::{CAMERA_SPEED_RANGE, Prefs};
+use crate::zoom_axis::ZoomAxis;
 
 mod libraries_page;
 mod settings_draft;
@@ -85,6 +86,7 @@ mod key {
     pub(super) const ZOOM_INVERSE: &str = "general.zoomInverse";
     pub(super) const WHEEL_SPEED: &str = "general.wheelSpeed";
     pub(super) const WHEEL_INVERSE: &str = "general.wheelInverse";
+    pub(super) const ZOOM_AXIS: &str = "general.zoomAxis";
     pub(super) const SAVE_PREPROCESSED: &str = "general.savePreprocessedScenes";
     pub(super) const LIVE_PREVIEW_BAKING: &str = "general.livePreviewBaking";
     pub(super) const GPU_RAYTRACING: &str = "general.gpuRaytracing";
@@ -427,7 +429,7 @@ impl GeneralShown {
     fn of(app: &TextureCraftApp, prefs: &Prefs, ctx: &egui::Context) -> Self {
         let drawable = LANGUAGES.iter().map(|language| app.fonts.covers_language(language.code)).collect();
         let gpu_budget_help = tr(
-            "This session uses the graphics driver's allocation limits. Auto frees cached layer inputs and retries when a GPU allocation fails. The budget in megabytes applies only to cached layer inputs. When the cache exceeds the budget, TextureCraft frees inputs from other texture sets, least recently used first. The active texture set keeps its inputs even if they exceed the budget.",
+            "This session uses the graphics driver's allocation limits. Auto frees cached layer inputs and retries when a GPU allocation fails. When the layer cache exceeds the selected budget, TextureCraft frees inputs from other texture sets, least recently used first. The active texture set keeps its inputs even if they exceed the budget. Compatible desktop texture exports use the CPU when their GPU working buffers exceed the selected budget.",
         );
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -504,12 +506,15 @@ fn general_groups<'a>(prefs: &'a Prefs, shown: &'a GeneralShown) -> Vec<GroupSpe
 
     let speeds = f64::from(*CAMERA_SPEED_RANGE.start())..=f64::from(*CAMERA_SPEED_RANGE.end());
     let speed = |key: &'a str, label: &'a str, value: f32| RowSpec::new(key, label, RowKind::float(f64::from(value), speeds.clone(), 1)).step(0.1);
+    let zoom_axes: Vec<_> = ZoomAxis::ALL.into_iter().map(|axis| Entry::new(axis.label(), tr(axis.label()))).collect();
     let camera = vec![
         speed(key::ROTATION_SPEED, tr("Rotation speed"), prefs.rotation_speed),
         speed(key::ZOOM_SPEED, tr("Zoom speed"), prefs.zoom_speed),
         RowSpec::new(key::ZOOM_INVERSE, tr("Inverse direction"), RowKind::Bool(prefs.zoom_inverse)),
         speed(key::WHEEL_SPEED, tr("Wheel speed"), prefs.wheel_speed),
         RowSpec::new(key::WHEEL_INVERSE, tr("Inverse direction"), RowKind::Bool(prefs.wheel_inverse)),
+        RowSpec::new(key::ZOOM_AXIS, tr("Zoom axis"), RowKind::choice(prefs.zoom_axis.label(), zoom_axes))
+            .tooltip(tr("Choose the drag axis for the 3D view and the Zoom buttons in both views.")),
     ];
 
     let (gpu_raytracing_enabled, gpu_raytracing_ticked) = gpu_raytracing_check(shown.gpu_raytracing_supported, prefs.gpu_raytracing);
@@ -633,6 +638,7 @@ fn set_general(prefs: &mut Prefs, shown: &GeneralShown, key: &str, value: PrefVa
         (key::ZOOM_INVERSE, PrefValue::Bool(on)) => prefs.zoom_inverse = on,
         (key::WHEEL_SPEED, PrefValue::Float(value)) => prefs.wheel_speed = camera_speed(value),
         (key::WHEEL_INVERSE, PrefValue::Bool(on)) => prefs.wheel_inverse = on,
+        (key::ZOOM_AXIS, PrefValue::Choice(id)) => prefs.zoom_axis = ZoomAxis::ALL.into_iter().find(|axis| axis.label() == id).unwrap_or_default(),
         (key::SAVE_PREPROCESSED, PrefValue::Bool(on)) => prefs.save_preprocessed_scene_files = on,
         (key::LIVE_PREVIEW_BAKING, PrefValue::Bool(on)) => prefs.live_preview_baking = on,
         (key::GPU_RAYTRACING, PrefValue::Bool(on)) => prefs.gpu_raytracing = on,

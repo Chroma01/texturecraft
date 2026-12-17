@@ -48,15 +48,16 @@ pub(crate) fn armed(app: &mut TextureCraftApp) -> bool {
 }
 
 /// A click at `pos` (screen points) while picking: on the model it places the planes there and ends picking; off the
-/// model picking stays on. Returns whether picking owns the click, so nothing paints under it. Alt leaves the planes
-/// where they are, as Alt is the view's navigation modifier. The tool calls it for a primary-button release with no
+/// model picking stays on. Returns whether picking owns the click, so nothing paints under it. A camera gesture
+/// leaves the planes where they are and is not owned by picking. The tool calls it for a primary-button release with no
 /// drag only, so a press that turns into a drag picks nothing
 pub(crate) fn press(app: &mut TextureCraftApp, pos: Pos2, mods: Mods) -> bool {
     if !armed(app) {
         return false;
     }
-    if mods.alt {
-        return true;
+    // A press that is a camera gesture under the user's mouse bindings navigates instead of placing the planes
+    if crate::viewport::navigation_chord(&app.bindings, craft::behavior::PointerButton::Primary, mods).is_some() {
+        return false;
     }
 
     let view = app.viewport_rect;

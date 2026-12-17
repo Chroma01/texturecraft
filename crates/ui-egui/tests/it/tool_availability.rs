@@ -106,6 +106,10 @@ fn shortcuts_skip_the_tools_the_shelf_greys() {
 
     assert_eq!(harness.state().session.tool.tool, Tool::Paint, "Eraser can't act on a fill layer");
 
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num6);
+    harness.run_steps(2);
+    assert_eq!(harness.state().session.tool.tool, Tool::Paint, "fixed-source cloning also requires a paintable target");
+
     harness.key_press(egui::Key::P);
     harness.run_steps(2);
 
@@ -251,7 +255,8 @@ fn clone_and_smudge_are_offered_for_a_layer_mask() {
     harness.run_steps(4);
 
     assert!(!shelf_button_disabled(&harness, "Smudge"));
-    assert!(!shelf_button_disabled(&harness, "Clone"));
+    // Clone's button is named by the command of its current source mode (relative by default)
+    assert!(!shelf_button_disabled(&harness, "Clone with relative source"));
     assert!(shelf_button_selected(&harness, "Smudge"));
     assert!(shows_text(&harness, "Size"), "the brush controls stay in the top bar");
 }

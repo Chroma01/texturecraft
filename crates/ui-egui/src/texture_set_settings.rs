@@ -86,7 +86,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
                 app.run(command, params);
             }
             Edit::Resize(width, height) => app.start_resize_to(ts, width, height),
-            Edit::Channels => crate::channel_manager::open(app, ts),
+            Edit::Channels => crate::channel_manager::open(app, &ctx, ts),
             Edit::Invoke(command) => crate::menus::invoke(app, &ctx, command),
         }
     }

@@ -15,7 +15,7 @@
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, CanvasView, ZoomFloor, ZoomScheme};
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasSpace, CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use egui::{Pos2, Rect};
 use serde::{Deserialize, Serialize};
@@ -229,9 +229,9 @@ fn framed_tile(set: &TextureSet, atlas: (u32, u32)) -> Option<(Point, f64)> {
 /// What an Alt chord on the 2D view does for the length of its drag, decided at the press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ChordMove {
-    /// Alt+left: turns about the pane's centre. `reached` is the drag's own turn in degrees while Shift snaps it, so the
+    /// The rotate binding: turns about the pane's centre. `snap` is the snap rotate binding, which takes the nearest quarter turn. `reached` is the drag's own turn in degrees while it snaps, so the
     /// view takes the nearest quarter turn and Shift released mid-drag goes on from where the view is.
-    Turn { reached: Option<f64> },
+    Turn { snap: bool, reached: Option<f64> },
     /// Alt+right: zooms about the pane's centre.
     Zoom,
     /// Ctrl+Alt+left: pans one to one.
@@ -247,10 +247,12 @@ struct ChordDrag {
 }
 
 /// The 2D view's Alt chords, the tool the canvas runs while Alt is held at a press (`StandInKey::Alt`): Alt+left turns
-/// the view about its centre (Shift snaps the turn to quarter turns), Alt+right zooms about the centre and Ctrl+Alt+left
+/// the view about its centre (the snap rotate binding snaps the turn to quarter turns), Alt+right zooms about the centre and Ctrl+Alt+left
 /// pans one to one. A press with no drag changes nothing. The plain middle pan and the wheel are the canvas's own.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UvViewChords {
+    /// The move each Alt press starts under the user's mouse bindings, resolved for the pass ([`Self::bindings`]).
+    moves: Vec<(craft::behavior::PointerButton, craft::keymap::Mods, ChordMove)>,
     /// Radians per point of an Alt+left drag: the 3D orbit's speed times the user's orbit speed.
     radians_per_point: f64,
     /// The user's drag zoom speed.
@@ -259,6 +261,40 @@ pub(crate) struct UvViewChords {
 }
 
 impl UvViewChords {
+    /// Takes the user's mouse bindings for this pass: the rotate, snap rotate and translate bindings on the primary button
+    /// and the zoom binding on the secondary one (the middle button is the canvas's own pan, and on macOS the viewport
+    /// tool's zoom). Every Alt chord is resolved here because the host asks which presses it takes before the
+    /// tool can read the app.
+    pub(crate) fn bindings(&mut self, bindings: &crate::keymap::Bindings) {
+        use crate::keymap::Mouse;
+        use craft::behavior::PointerButton;
+
+        let platform = bindings.platform();
+        self.moves.clear();
+        for bits in 0..8u8 {
+            let mods = craft::keymap::Mods { alt: true, cmd: bits & 1 != 0, ctrl: bits & 2 != 0, shift: bits & 4 != 0 };
+            let held = mods.to_egui(platform);
+            let active = |gesture| bindings.mouse(gesture, held);
+            let primary = if bindings.pan_button(held) == Some(egui::PointerButton::Primary) {
+                Some(ChordMove::Pan)
+            } else if active(Mouse::SnapRotate) {
+                Some(ChordMove::Turn { snap: true, reached: None })
+            } else if active(Mouse::Rotate) {
+                Some(ChordMove::Turn { snap: false, reached: None })
+            } else {
+                None
+            };
+            self.moves.extend(primary.map(|chord| (PointerButton::Primary, mods, chord)));
+            if active(Mouse::Zoom) && !platform.is_mac() {
+                self.moves.push((PointerButton::Secondary, mods, ChordMove::Zoom));
+            }
+        }
+    }
+
+    fn chord(&self, button: craft::behavior::PointerButton, mods: craft::keymap::Mods) -> Option<ChordMove> {
+        self.moves.iter().find(|(held, with, _)| *held == button && *with == mods).map(|(.., chord)| *chord)
+    }
+
     /// Takes the user's orbit and drag zoom speeds (`Prefs::orbit_scale`, `Prefs::drag_zoom_scale`) for this pass.
     pub(crate) fn speeds(&mut self, orbit_scale: f32, drag_zoom_scale: f32) {
         self.radians_per_point = f64::from(crate::viewport::ORBIT_RADIANS_PER_POINT * orbit_scale);
@@ -266,15 +302,20 @@ impl UvViewChords {
     }
 }
 
+/// The view `space` shows, zoomed about its centre by a zoom drag of `delta` points at the user's drag zoom speed
+/// `drag_zoom_scale`: in to the right, out upwards. The Alt zoom chord and the macOS middle drag zoom share it.
+pub(crate) fn drag_zoomed(space: &CanvasSpace, delta: egui::Vec2, drag_zoom_scale: f64) -> CanvasView {
+    let view = space.target();
+    let change = (f64::from(delta.x) * DRAG_ZOOM_PER_POINT_RIGHT + f64::from(delta.y) * DRAG_ZOOM_PER_POINT_DOWN) * drag_zoom_scale;
+    let scheme = space.zoom_scheme();
+    let document = space.document().unwrap_or(Size::new(1.0, 1.0));
+    zoom::with_device(&view, zoom::device(&view, space.pixels_per_point) * change.exp(), document, space.pixels_per_point, &scheme)
+}
+
 impl CanvasTool for UvViewChords {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
-        let chord = match pointer.button {
-            craft::behavior::PointerButton::Secondary => ChordMove::Zoom,
-            craft::behavior::PointerButton::Primary if pointer.mods.cmd || pointer.mods.ctrl => ChordMove::Pan,
-            craft::behavior::PointerButton::Primary => ChordMove::Turn { reached: None },
-            _ => return ToolAction::Ignored,
-        };
+        let Some(chord) = self.chord(pointer.button, pointer.mods) else { return ToolAction::Ignored };
         self.drag = Some(ChordDrag { chord, last: pointer.pos, start: space.target() });
         ToolAction::Claimed
     }
@@ -285,10 +326,10 @@ impl CanvasTool for UvViewChords {
         drag.last = pointer.pos;
         let mut view = space.target();
         match &mut drag.chord {
-            ChordMove::Turn { reached } => {
+            ChordMove::Turn { snap, reached } => {
                 // The old view's turn was counter-clockwise radians of `-dx`: clockwise degrees of `dx`
                 let degrees = (f64::from(delta.x) * self.radians_per_point).to_degrees();
-                if pointer.mods.shift {
+                if *snap {
                     let turn = reached.get_or_insert(view.rotation);
                     *turn += degrees;
                     view.rotation = ((*turn / SNAP_DEGREES).round() * SNAP_DEGREES).rem_euclid(360.0);
@@ -297,12 +338,7 @@ impl CanvasTool for UvViewChords {
                     view.rotation = (view.rotation + degrees).rem_euclid(360.0);
                 }
             }
-            ChordMove::Zoom => {
-                let change = (f64::from(delta.x) * DRAG_ZOOM_PER_POINT_RIGHT + f64::from(delta.y) * DRAG_ZOOM_PER_POINT_DOWN) * self.drag_zoom_scale;
-                let scheme = space.zoom_scheme();
-                let document = space.document().unwrap_or(Size::new(1.0, 1.0));
-                view = zoom::with_device(&view, zoom::device(&view, space.pixels_per_point) * change.exp(), document, space.pixels_per_point, &scheme);
-            }
+            ChordMove::Zoom => view = drag_zoomed(&space, delta, self.drag_zoom_scale),
             ChordMove::Pan => {
                 view.center -= view.unmap_vec(delta);
             }
@@ -322,8 +358,13 @@ impl CanvasTool for UvViewChords {
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
-    fn takes(&self, button: craft::behavior::PointerButton, _: craft::keymap::Mods) -> bool {
-        matches!(button, craft::behavior::PointerButton::Primary | craft::behavior::PointerButton::Secondary)
+    fn takes(&self, button: craft::behavior::PointerButton, mods: craft::keymap::Mods) -> bool {
+        self.chord(button, mods).is_some()
+    }
+
+    /// A camera chord pressed during a plain tool drag takes the drag over, as production hands a stroke to the camera
+    fn takes_over(&self, button: craft::behavior::PointerButton, mods: craft::keymap::Mods) -> bool {
+        self.takes(button, mods)
     }
 
     fn autoscrolls(&self) -> bool {

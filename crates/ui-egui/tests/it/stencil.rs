@@ -259,3 +259,42 @@ fn picking_another_stencil_releases_the_last_ones_overlay_texture() {
     eprintln!("cleared stencil retains {count} texture(s) and {bytes} texture bytes");
     assert_eq!(count, 0, "clearing the stencil releases its overlay");
 }
+
+/// The faintest the stencil's picture draws in the last frame: the smallest of the largest vertex alphas of the meshes that
+/// show a stencil overlay texture (the tool panel's placement picture draws the same texture opaque)
+fn faintest_stencil_picture(harness: &Harness<'_, TextureCraftApp>) -> Option<u8> {
+    let textures: Vec<egui::TextureId> =
+        harness.ctx.tex_manager().read().allocated().filter(|(_, texture)| texture.name.starts_with("stencil:")).map(|(id, _)| *id).collect();
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) if textures.contains(&mesh.texture_id) => mesh.vertices.iter().map(|vertex| vertex.color.a()).max(),
+            _ => None,
+        })
+        .min()
+}
+
+#[test]
+fn the_stencil_picture_in_the_3d_view_follows_the_stencils_opacity() {
+    const OVERLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    let (mut harness, name) = tool_app(Tool::Paint);
+    texturecraft_engine::execute(&mut harness.state_mut().session, "tool.stencil", &json!({"image": name, "opacity": 1.0})).unwrap();
+
+    // The store makes the overlay on a background lane
+    let deadline = std::time::Instant::now() + OVERLAY_WAIT;
+    let opaque = loop {
+        harness.run_steps(1);
+        if let Some(alpha) = faintest_stencil_picture(&harness) {
+            break alpha;
+        }
+        assert!(std::time::Instant::now() < deadline, "the stencil's picture never showed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+
+    texturecraft_engine::execute(&mut harness.state_mut().session, "tool.stencil", &json!({"opacity": 0.25})).unwrap();
+    harness.run_steps(REDRAW_FRAMES);
+    let faint = faintest_stencil_picture(&harness).expect("the stencil's picture still shows");
+    assert!(faint < opaque, "a lower opacity draws the picture fainter: {faint} against {opaque}");
+}

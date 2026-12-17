@@ -14,10 +14,10 @@ workspace = true
 # The `--control` server and the request channel the window drains each frame (`automation`), the window host
 # the control server wakes and injects input through (`ui`), the window's icon decode (`image-codecs`), nightly
 # profile isolation, launch protocol and security fence (`nightly`), the ArtCraft Launcher's switch and the stale
-# connection file at start (`control-agents`), and the macOS app menu whose Quit (Cmd+Q) asks about unsaved
-# changes (`menu`; winit's own Quit does not), and pen pressure on every desktop: the shared adapter sets it as
-# each frame's pen force, not a touch (`tablet-egui`, `tablet-wayland`; src/main.rs).
-craft = { workspace = true, features = ["automation", "control-agents", "image-codecs", "menu", "nightly", "tablet-egui", "tablet-wayland", "ui"] }
+# connection file at start (`control-agents`), and pen pressure on every desktop: the shared adapter sets it as
+# each frame's pen force, not a touch (`tablet-egui`, `tablet-wayland`; src/main.rs). The macOS app menu, whose
+# Quit (Cmd+Q) asks about unsaved changes, is installed by texturecraft-ui-egui (menus/native.rs).
+craft = { workspace = true, features = ["automation", "control-agents", "image-codecs", "nightly", "tablet-egui", "tablet-wayland", "ui"] }
 texturecraft-engine = { workspace = true }
 texturecraft-ui-egui = { workspace = true }
 # The `--control` token file `texturecraft-cli` reads (shared with `texturecraft-cli serve`).

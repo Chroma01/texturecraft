@@ -87,7 +87,6 @@ impl DropTarget<ShelfDrag> for ViewTarget<'_> {
 /// The shelf drop released over the view `rect` on `layer`, once, on the release.
 pub(crate) fn view_target(app: &TextureCraftApp, ui: &mut Ui, layer: UiLayer, rect: Rect, zone: AssetZone) -> Option<ShelfDrop> {
     let target = ViewTarget { app, rect, zone };
-    // PLAN: assumed `DropZone::new` takes the egui `LayerId` of the view
     drag::zone_target::<ShelfDrag, _>(ui, ui.scope_id(), DropZone::new(layer, rect), &target)
 }
 

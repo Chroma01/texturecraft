@@ -1,11 +1,11 @@
 //! The colour filters' rows: Color Balance, Color Correct and HSL.
 
-use craft::ui::contract::{Show as _, SideLabel};
+use craft::ui::contract::{Show as _, ShowContainer as _, SideLabel};
 use craft::ui::display::Text;
-use craft::ui::form::Field;
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::style::DataChannel;
 use craft::ui::value_drag::SliderFill; // PLAN: assumed path of `SliderFill` (ct.C17)
-use egui::{TextStyle, TextWrapMode, Ui, WidgetText};
+use egui::Ui;
 use serde_json::json;
 use texturecraft_engine::core::Filter;
 
@@ -38,29 +38,24 @@ pub(crate) fn rows(ui: &mut Ui, edit: &mut FilterEdit<'_>, filter: &Filter) -> b
     true
 }
 
-/// The width a word takes in body text
-fn word_width(ui: &Ui, word: &str) -> f32 {
-    WidgetText::from(word).into_galley(ui, Some(TextWrapMode::Extend), f32::INFINITY, TextStyle::Body).size().x
-}
-
 /// A card per tone (Highlights, Midtones, Shadows), each with Cyan ↔ Red, Magenta ↔ Green and Yellow ↔ Blue
 fn color_balance(ui: &mut Ui, edit: &mut FilterEdit<'_>, tones: [&[f32; 3]; 3]) {
-    // Every row reserves the widest right-hand word, so the three tracks are equally long
-    let widest = BALANCE_ENDS.iter().map(|(_, _, right, _)| word_width(ui, tr(right))).fold(0.0, f32::max);
     for ((name, key), values) in [HIGHLIGHTS, MIDTONES, SHADOWS].into_iter().zip(tones) {
         card(ui, name, true, |ui| {
             let mut balance = *values;
             let mut sent = None;
-            for (component, (left, left_channel, right, right_channel)) in balance.iter_mut().zip(BALANCE_ENDS) {
-                let field = Field::new(tr(left).to_owned()).side(SideLabel::new().hue(left_channel)).trailing(move |ui, _| {
-                    ui.set_min_width(widest);
-                    Text::new(tr(right).to_owned()).hue(right_channel.into()).show(ui);
-                });
-                if let Some((value, merge)) = slider_in(ui, field, *component, -1.0..=1.0, 2, SliderFill::From(0.0)) {
-                    *component = value;
-                    sent = Some(merge);
+            // The group's fields share one trailing width, the widest right-hand word's, so the three tracks are equally long
+            FieldGroup::new(tr(name).to_owned()).show(ui, |ui, _| {
+                for (component, (left, left_channel, right, right_channel)) in balance.iter_mut().zip(BALANCE_ENDS) {
+                    let field = Field::new(tr(left).to_owned()).side(SideLabel::new().hue(left_channel)).trailing(move |ui, _| {
+                        Text::new(tr(right).to_owned()).hue(right_channel.into()).show(ui);
+                    });
+                    if let Some((value, merge)) = slider_in(ui, field, *component, -1.0..=1.0, 2, SliderFill::From(0.0)) {
+                        *component = value;
+                        sent = Some(merge);
+                    }
                 }
-            }
+            });
             if let Some(merge) = sent {
                 edit.set(key, json!(balance), merge);
             }

@@ -235,6 +235,8 @@ impl PaintRelease {
 /// chord on one of the viewport `canvases`. `owned` holds the buttons whose press navigated, so their release passes too.
 fn navigation(event: &Event, ctx: &Context, viewport: egui::ViewportId, canvases: &[egui::Id], owned: &mut u8) -> bool {
     match event {
+        #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+        Event::Touch { id, .. } if crate::framework::pen_contacts::is_pen(*id) => true,
         Event::PointerMoved(_)
         | Event::MouseMoved(_)
         | Event::PointerGone
@@ -422,7 +424,7 @@ impl TextureCraftApp {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../tests/ui_snapshots/dropped_path.rs"]
+#[path = "../tests/it/modal_dialogs/dropped_path.rs"]
 mod dropped_path;
 
 #[cfg(test)]

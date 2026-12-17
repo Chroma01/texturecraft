@@ -181,11 +181,15 @@ fn bar_field(ui: &mut Ui, label: &'static str, value: f32, range: RangeInclusive
     edit.value().map(|value| *value as f32)
 }
 
+/// The lazy mouse distance a toggle sets: off when on, else the default distance
+pub(crate) fn toggled_lazy_distance(current: f32) -> f32 {
+    use texturecraft_engine::brush_ranges::DEFAULT_LAZY_DISTANCE_PX;
+    if current > 0.0 { 0.0 } else { DEFAULT_LAZY_DISTANCE_PX }
+}
+
 /// The selected tool's icon and its settings; every edit runs a tool command
 pub(crate) fn tool_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
-    use texturecraft_engine::brush_ranges::{
-        DEFAULT_LAZY_DISTANCE_PX, FRACTION_PERCENT, LAZY_DISTANCE_PX, MAX_BRUSH_SIZE, PERCENT, SIZE_PERCENT, SPACING_PERCENT,
-    };
+    use texturecraft_engine::brush_ranges::{FRACTION_PERCENT, LAZY_DISTANCE_PX, MAX_BRUSH_SIZE, PERCENT, SIZE_PERCENT, SPACING_PERCENT};
 
     let tool = app.session.tool.tool;
     // A labelled icon shows its label as its tooltip
@@ -210,8 +214,8 @@ pub(crate) fn tool_controls(app: &mut TextureCraftApp, ui: &mut Ui) {
             Divider::vertical().show(ui);
             let lazy_on = brush.lazy > 0.0;
             let lazy = ToggleButton::new(tr("Lazy mouse"), Bind::given(lazy_on)).icon(IconId::new("scribble")).icon_only().show(ui);
-            if let Some(on) = lazy.edit.value().copied() {
-                app.run("tool.brush", json!({"lazy": if on { DEFAULT_LAZY_DISTANCE_PX } else { 0.0 }}));
+            if lazy.edit.value().is_some() {
+                app.run("tool.brush", json!({"lazy": toggled_lazy_distance(brush.lazy)}));
             }
             if lazy_on && let Some(distance) = bar_field(ui, tr("Distance"), brush.lazy, LAZY_DISTANCE_PX, "px") {
                 app.run("tool.brush", json!({"lazy": distance}));
@@ -340,8 +344,8 @@ impl MemoProps for RailTool {
 pub(crate) struct ShelfRail {
     slots: Tracked<Vec<ToolSlot<RailTool>>>,
     last_used: Tracked<LastUsed<RailTool>>,
-    /// The mode and tool setting the slots were built for
-    built_for: Option<(Mode, bool)>,
+    /// The mode, the tool setting and the Clone source mode the slots were built for
+    built_for: Option<(Mode, bool, bool)>,
 }
 
 impl Default for ShelfRail {
@@ -351,14 +355,14 @@ impl Default for ShelfRail {
 }
 
 impl ShelfRail {
-    /// Rebuilds the slots when the mode or the toolbar's tool setting changed since they were built
-    fn follow(&mut self, mode: Mode, tools_shown: bool) {
-        if self.built_for == Some((mode, tools_shown)) {
+    /// Rebuilds the slots when the mode, the toolbar's tool setting or the Clone source mode changed since they were built
+    fn follow(&mut self, mode: Mode, tools_shown: bool, clone_aligned: bool) {
+        if self.built_for == Some((mode, tools_shown, clone_aligned)) {
             return;
         }
 
-        self.built_for = Some((mode, tools_shown));
-        let slots = shelf_slots(shelf_tools(mode, tools_shown));
+        self.built_for = Some((mode, tools_shown, clone_aligned));
+        let slots = shelf_slots(shelf_tools(mode, tools_shown), clone_aligned);
         self.slots.edit(|kept| *kept = slots);
     }
 }
@@ -377,14 +381,19 @@ fn shelf_tools(mode: Mode, tools_shown: bool) -> &'static [Tool] {
 }
 
 /// One slot per tool, keyed by the tool's place in `Tool::ALL` so a tool keeps its slot across modes; the last ends the
-/// group, which sets the footer apart
-fn shelf_slots(tools: &[Tool]) -> Vec<ToolSlot<RailTool>> {
+/// group, which sets the footer apart. Clone runs the command of its current source mode, whose shortcut its tooltip shows.
+fn shelf_slots(tools: &[Tool], clone_aligned: bool) -> Vec<ToolSlot<RailTool>> {
     tools
         .iter()
         .enumerate()
         .map(|(at, &tool)| {
             let id: SlotId = Tool::ALL.iter().position(|each| *each == tool).and_then(|place| SlotId::try_from(place).ok()).unwrap_or_default();
-            let entry = vec![RailEntry::new(RailTool(tool), CommandRef::new(format!("tool.{}", tool.id()))).icon(IconSpec::svg(tool_icon(tool)))];
+            let command = match tool {
+                Tool::Clone if clone_aligned => "tool.clone.relative".to_owned(),
+                Tool::Clone => "tool.clone.absolute".to_owned(),
+                _ => format!("tool.{}", tool.id()),
+            };
+            let entry = vec![RailEntry::new(RailTool(tool), CommandRef::new(command)).icon(IconSpec::svg(tool_icon(tool)))];
             if at + 1 == tools.len() { ToolSlot::ending_group(id, entry) } else { ToolSlot::new(id, entry) }
         })
         .collect()
@@ -399,7 +408,7 @@ fn shelf_current(app: &TextureCraftApp) -> Tool {
 /// The tool shelf, the body of the Tools dock panel: the tools' rail with Snooze Autosave and the Resources Updater
 /// below them. A tool's slot runs its `tool.*` command, which is enabled only where the tool can act
 pub(crate) fn tool_shelf(app: &mut TextureCraftApp, ui: &mut Ui) {
-    app.shelf_rail.follow(app.ui.mode, app.ui.toolbar_tools);
+    app.shelf_rail.follow(app.ui.mode, app.ui.toolbar_tools, app.session.tool.clone_aligned);
 
     let current = RailTool(shelf_current(app));
     let project_open = app.session.project_open;

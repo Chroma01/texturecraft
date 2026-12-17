@@ -11,6 +11,9 @@ use texturecraft_ui_egui::i18n::trf;
 
 use super::temp_dir::TempDir;
 
+#[path = "modal_dialogs/dropped_path.rs"]
+mod dropped_path;
+
 fn harness() -> Harness<'static, TextureCraftApp> {
     let session = texturecraft_engine::sample_session(128, 64).unwrap();
     let mut h = Harness::builder()
@@ -156,4 +159,28 @@ fn two_recognised_files_dropped_together_open_the_dialog_and_one_does_not() {
     assert!(texturecraft_ui_egui::pbr_import::dropped(h.state_mut(), &[path("m_albedo_4k.png")]).is_empty());
     h.run_steps(2);
     assert!(!dialog_open(&mut h));
+}
+
+#[test]
+fn a_loose_image_dropped_with_pbr_maps_waits_in_import_resources_and_goes_with_a_replaced_project() {
+    let dir = folder("pbr-drop-loose", &["m_albedo_1k.png", "m_albedo_4k.png", "reference.png"]);
+    let files: Vec<_> = ["m_albedo_1k.png", "m_albedo_4k.png", "reference.png"].iter().map(|name| dir.join(name)).collect();
+    let mut h = harness();
+
+    h.input_mut().dropped_files = files.iter().cloned().map(dropped_path::handle).collect();
+    h.run_steps(3);
+
+    assert!(dialog_open(&mut h), "the recognised maps open the PBR dialog");
+    let queued = h.state().ui.windows.import_resources.as_ref().expect("the loose image is queued for Import Resources");
+    assert_eq!(queued.rows.len(), 1);
+    assert_eq!(queued.rows[0].path, files[2]);
+    assert!(
+        h.state().session.doc.resources.keys().all(|name| !name.contains("reference.png") && !name.contains("m_albedo")),
+        "a drop queues, it imports nothing"
+    );
+
+    command(&mut h, "project.new", json!({ "resolution": 128 }));
+
+    assert!(!dialog_open(&mut h));
+    assert!(h.state().ui.windows.import_resources.is_none(), "the replaced project's queue is gone");
 }

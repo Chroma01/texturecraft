@@ -43,8 +43,8 @@ const DISPLACEMENT: &str = "displacement_tessellation";
 /// The tabs of the page: each section's title and icon
 fn sections() -> [JumpSection<&'static str>; 2] {
     [
-        JumpSection { key: PARAMETERS, title: tr("Shader parameters").into(), icon: IconSpec::svg(IconId::new("globe_hemisphere_west")) },
-        JumpSection { key: DISPLACEMENT, title: tr("Displacement & tessellation").into(), icon: IconSpec::svg(IconId::new("diamond")) },
+        JumpSection::new(PARAMETERS, tr("Shader parameters"), IconSpec::svg(IconId::new("globe_hemisphere_west"))),
+        JumpSection::new(DISPLACEMENT, tr("Displacement & tessellation"), IconSpec::svg(IconId::new("diamond"))),
     ]
 }
 

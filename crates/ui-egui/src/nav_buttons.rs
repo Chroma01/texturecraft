@@ -23,7 +23,9 @@ pub(crate) fn placed<'c>(app: &'c TextureCraftApp, view: NavView, out: &'c mut O
         return None;
     }
     // Owned: `Placed` keeps the column past this function
-    let buttons: Vec<NavColumnButton> = view.buttons().iter().map(|button| NavColumnButton::new(button.icon(), tr(button.tooltip(view)))).collect();
+    let (zoom_axis, invert_zoom) = (app.ui.prefs.zoom_axis, view == NavView::Scene && app.ui.prefs.zoom_inverse);
+    let buttons: Vec<NavColumnButton> =
+        view.buttons().iter().map(|button| NavColumnButton::new(button.icon(), tr(button.tooltip(zoom_axis, invert_zoom)))).collect();
     Some(Placed::with_output(("nav_buttons", view), NavColumn::new(tr("Navigation"), buttons), out))
 }
 
@@ -41,13 +43,17 @@ pub(crate) fn apply(app: &mut TextureCraftApp, view: NavView, button: NavButton,
             let height = app.viewport_rect.height();
             app.session.camera.pan(delta.x / height, delta.y / height);
         }
-        (NavView::Scene, NavButton::Zoom, _) => app.session.camera.zoom(-delta.y * DRAG_ZOOM_PER_POINT * app.ui.prefs.drag_zoom_scale()),
+        (NavView::Scene, NavButton::Zoom, _) => {
+            // A pending glide would restore its own distance on the next frame
+            app.camera_glide = None;
+            app.session.camera.zoom(app.ui.prefs.drag_zoom_in(delta) * DRAG_ZOOM_PER_POINT);
+        }
         // The texture follows the pointer
         (NavView::Uv, NavButton::Pan, Some(canvas)) => canvas.center -= canvas.unmap_vec(delta),
         (NavView::Uv, NavButton::Zoom, Some(canvas)) => {
             let atlas = app.session.doc.project.texture_sets.get(app.session.ts()).map_or((1, 1), |set| set.size());
             let scheme = crate::uv_view::uv_zoom_scheme(atlas, canvas.rect, pixels_per_point);
-            let factor = f64::from((-delta.y * UV_DRAG_ZOOM_PER_POINT).exp());
+            let factor = f64::from((app.ui.prefs.zoom_axis.zoom_in_points(delta) * UV_DRAG_ZOOM_PER_POINT).exp());
             let size = Size::new(f64::from(atlas.0), f64::from(atlas.1));
             let device = scheme.clamp(zoom::device(canvas, pixels_per_point) * factor, size);
             // About the view's centre: the wheel zooms about the cursor, which is on the button here

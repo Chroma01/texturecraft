@@ -67,7 +67,6 @@ craft = { workspace = true, features = ["screen-testing", "zip"] }
 texturecraft-render = { workspace = true, features = ["test-support"] }
 zip = { workspace = true }
 
-# winit needs a window system on Linux, so the crate's own tests build with X11.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 craft = { workspace = true, features = ["usd"] }
 eframe = { workspace = true, features = ["x11"] }

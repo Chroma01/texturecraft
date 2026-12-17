@@ -129,10 +129,10 @@ impl StackDialog for ChannelsDialog {
 }
 
 /// Opens the Channels dialog on texture set `ts`, ticked as the set is; a Channels dialog already open keeps the input
-pub(crate) fn open(app: &mut TextureCraftApp, ts: usize) {
+pub(crate) fn open(app: &mut TextureCraftApp, ctx: &egui::Context, ts: usize) {
     let Some(set) = app.session.doc.project.texture_sets.get(ts) else { return };
     let dialog = ChannelsDialog::new(set, ts, app.session.mesh_id);
-    let _ = app.framework_dialogs.open_unless_open(dialog);
+    let _ = app.framework_dialogs.open_unless_open_in(ctx, dialog);
 }
 
 /// Once per frame after the dialog host: closes a dialog whose set is gone, and runs one `textureSet.channels` for an

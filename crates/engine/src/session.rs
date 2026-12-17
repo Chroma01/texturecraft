@@ -580,6 +580,7 @@ pub fn stroke_template(tool: Tool, on_mask: bool) -> &'static str {
 }
 
 pub struct Session {
+    pub orm_export_device: Option<Arc<dyn texturecraft_compose::orm_export::OrmExportDevice>>,
     pub brush_device: Option<crate::brush_device::BrushBackend>,
     /// Rasterizes the paint camera's depth on the GPU (None: in software)
     pub depth_device: Option<Arc<dyn crate::depth_device::DepthDevice>>,
@@ -706,6 +707,9 @@ pub struct Session {
     /// Backing files in the native template library, keyed by ASCII case-insensitive name.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) template_files: BTreeMap<String, std::path::PathBuf>,
+    /// Where the app writes autosave copies, listed by `project.autosaves` (kept when another project opens).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub autosave_dir: Option<std::path::PathBuf>,
 }
 
 impl Session {
@@ -734,6 +738,7 @@ impl Session {
             symmetry_cut_inputs: None,
             path_samples: BTreeMap::new(),
             path_samples_mesh: None,
+            orm_export_device: None,
             brush_device: None,
             depth_device: None,
             composite_device: None,
@@ -799,6 +804,8 @@ impl Session {
             templates: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             template_files: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            autosave_dir: None,
         };
         session.refresh_mesh_derived();
         Ok(session)
@@ -860,7 +867,7 @@ impl Session {
     }
 
     /// Replace this session with `next` (another project), keeping the viewport size, the
-    /// user's brush presets, export presets and project templates and the tool settings.
+    /// user's brush presets, export presets, project templates and autosave folder and the tool settings.
     pub fn switch_to(&mut self, mut next: Session) {
         // Invalidate caches even when both projects were loaded with the same revision
         next.revision = self.revision.wrapping_add(1);
@@ -874,6 +881,7 @@ impl Session {
         #[cfg(not(target_arch = "wasm32"))]
         {
             next.template_files = std::mem::take(&mut self.template_files);
+            next.autosave_dir = self.autosave_dir.take();
         }
 
         next.apply_tool_settings(&crate::tool_settings::ToolSettings::of(&self.tool));

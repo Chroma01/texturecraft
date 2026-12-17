@@ -5,8 +5,6 @@ use craft::ui::dialog::{
     UnsavedChangesDialog,
 };
 use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLayout, AboutLink, Credits, HostedAbout};
-use craft::ui::runtime::windows::{WindowAction, WindowHost};
-use egui::ViewportId;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
 
@@ -30,6 +28,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
         crate::project_config::poll(app, &ctx);
         crate::import_resources::show(app, ui);
         crate::resources_updater::show(app, ui);
+        crate::autosave_recovery::show(app, ui);
     }
     crate::export_window::show(app, ui);
     crate::mesh_export_options::show(app, ui);
@@ -45,7 +44,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
 const RESET_UI_PROMPT: &str = "reset-ui";
 
 /// Window ▸ Reset UI asks first; a repeated ask while the question is open opens no second one.
-pub(crate) fn ask_reset_ui(app: &mut TextureCraftApp) {
+pub(crate) fn ask_reset_ui(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let prompt = StandardPrompt::custom(
         tr("Reset the panels, view settings and interface language to their defaults? Other preferences and shortcuts stay.").to_owned(),
     )
@@ -53,7 +52,8 @@ pub(crate) fn ask_reset_ui(app: &mut TextureCraftApp) {
     .title(tr("Reset UI").to_owned())
     .button(PromptChoice::Proceed, tr("Reset").to_owned())
     .button(PromptChoice::Cancel, tr("Cancel").to_owned());
-    let _ = app.framework_dialogs.open_unless_open(prompt);
+    // From inside the pass, so the dialog holds the window from this pass
+    let _ = app.framework_dialogs.open_unless_open_in(ctx, prompt);
 }
 
 /// Applies the Reset UI answer the dialog host kept from its last pass.
@@ -68,7 +68,7 @@ fn reset_ui(app: &mut TextureCraftApp) {
 }
 
 /// Help ▸ About.
-pub(crate) fn open_about(app: &mut TextureCraftApp) {
+pub(crate) fn open_about(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let name = crate::os_window::name();
     let version = trf("Version {version}", &[("version", &crate::os_window::display_version())]);
     let blurb = format!(
@@ -83,7 +83,7 @@ pub(crate) fn open_about(app: &mut TextureCraftApp) {
         .community(AboutLink::new(tr("Join the ArtCraft community on Discord").to_owned(), "https://discord.gg/artcraft"))
         .links([AboutLink::new("getartcraft.com/apps/texturecraft".to_owned(), "https://getartcraft.com/apps/texturecraft")])
         .built_with(tr("Made by the ArtCraft team and community.").to_owned());
-    let _ = app.framework_dialogs.open_unless_open(HostedAbout::new(info, Credits::default()).layout(AboutLayout::Column));
+    let _ = app.framework_dialogs.open_unless_open_in(ctx, HostedAbout::new(info, Credits::default()).layout(AboutLayout::Column));
 }
 
 /// Opens the link the About dialog's user activated, and lets its answer go once it closed.
@@ -176,6 +176,13 @@ pub(crate) fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
             return;
         }
         Some(CloseAnswer::DontSave) => {
+            // The current document stays modified until its replacement has opened
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(pending, Unsaved::Open(_) | Unsaved::Recover { .. }) {
+                finish_prompt(app, ctx, pending, false);
+                return;
+            }
+
             // Going ahead anyway: the changes are let go
             let discard_after_create = matches!(pending, Unsaved::CreateProject(_)) && app.session.modified;
             app.session.modified = false;
@@ -261,9 +268,7 @@ fn finish_prompt(app: &mut TextureCraftApp, ctx: &egui::Context, pending: crate:
 
     app.ui.windows.unsaved = None;
     match pending {
-        Unsaved::Quit => {
-            let _ = WindowHost::of(ctx).act(ViewportId::ROOT, WindowAction::Close);
-        }
+        Unsaved::Quit => app.close_after_quit_prompt(ctx),
         Unsaved::Command(id) => crate::menus::invoke(app, ctx, &id),
         Unsaved::CreateProject(opening_id) => {
             if !crate::new_project_advanced::finish_create(app, opening_id) && discard_after_create {
@@ -271,7 +276,9 @@ fn finish_prompt(app: &mut TextureCraftApp, ctx: &egui::Context, pending: crate:
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Unsaved::Open(path) => open_path(app, &path),
+        Unsaved::Open(path) => open_project(app, &path),
+        #[cfg(not(target_arch = "wasm32"))]
+        Unsaved::Recover { copy, version } => finish_recovery_open(app, &copy, version),
         Unsaved::Load(name, bytes) => crate::web_files::load(app, &name, std::sync::Arc::unwrap_or_clone(bytes)),
     }
 }
@@ -597,14 +604,38 @@ fn reimport_mesh(app: &mut TextureCraftApp, path: String) {
 /// Open a project or mesh by path (menus, Recent projects, drag and drop).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_path(app: &mut TextureCraftApp, path: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
     if ask_to_save(app, crate::state::Unsaved::Open(path.into())) {
         return;
     }
 
+    open_project(app, path);
+}
+
+/// Open a checked recovery selection, or keep it for revalidation after the save prompt
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recover_path(app: &mut TextureCraftApp, copy: texturecraft_engine::autosave_cmds::AutosaveCopy, version: u64) {
+    let copy = std::sync::Arc::new(copy);
+    if ask_to_save(app, crate::state::Unsaved::Recover { copy: std::sync::Arc::clone(&copy), version }) {
+        return;
+    }
+
+    open_project(app, &copy.path);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_recovery_open(app: &mut TextureCraftApp, copy: &texturecraft_engine::autosave_cmds::AutosaveCopy, version: u64) {
+    if crate::autosave_recovery::checked_version(app, copy, Some(version)).is_some() {
+        open_project(app, &copy.path);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_project(app: &mut TextureCraftApp, path: &str) {
     if app.run("file.open", json!({"path": path})).is_some() {
         remember(app, path);
         app.ui.mode = Mode::Painting;
+    } else {
+        app.recovery_failed(path);
     }
 }
 

@@ -67,12 +67,12 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
         let hosted = ToolHost::new().stand_in(StandInKey::Alt, &mut alt_navigation).run(ui, &pass, &mut ViewportTool::new(app, ViewTarget::Scene));
         alt_navigation.apply(app, rect);
 
-        // The held S, V and R keys of this pass, as the tool's press order read them
-        // PLAN: assumed `ToolHostResponse::held(&self, key: Key) -> bool`, the keys down in the host's pass (L-146 #45, a viewport-w1 framework hunk)
-        gesture_key_held = super::paint_tool::gesture_key_held(app, &|key| hosted.held(key));
+        // The holds down in this pass (stencil, clone source, layer pick), as the tool's press order read them
+        let held = |chord: &craft::keymap::Chord, also: Mods| hosted.held_chord(chord, also);
+        gesture_key_held = super::paint_tool::gesture_key_held(app, &held);
         context = hosted.context;
         super::path_overlay::show(app, ui, &PathView::view_3d(rect));
-        crate::projection_gizmo::show(app, ui, pass.id, &|key| hosted.held(key));
+        crate::projection_gizmo::show(app, ui, pass.id, &held);
         super::furniture::show(app, ui, NavView::Scene, None);
     });
     let output = shown.output;

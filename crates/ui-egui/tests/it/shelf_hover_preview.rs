@@ -85,3 +85,14 @@ fn check_high_dpi_orb_hover(shelf_tab: usize, label: &str) {
     let largest = largest_drawn_texture(&harness, BIG_PREVIEW_SIZE).expect("the tip draws a preview");
     assert!(largest[0].max(largest[1]) <= MAX_PREVIEW_SIZE_PX, "the tip uses a bounded big preview at 300% scale: {largest:?}");
 }
+
+#[test]
+fn a_tiles_hover_tip_names_the_tile_under_its_preview() {
+    let (mut harness, materials) = materials_shelf(STEP_SECONDS, 1.0);
+    let label = materials[0].label;
+    assert_eq!(harness.query_all_by_label(label).count(), 1, "before the hover only the tile shows the name");
+
+    harness.get_by_role_and_label(egui::Role::ListItem, label).hover();
+    harness.run_steps((DELAY / f64::from(STEP_SECONDS)).ceil() as usize + 1);
+    assert!(harness.query_all_by_label(label).count() > 1, "the tip shows the name beside the tile's own");
+}

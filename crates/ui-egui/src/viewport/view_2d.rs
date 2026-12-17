@@ -1,10 +1,12 @@
 //! The 2D (UV) pane: the active texture set's atlas on a framework canvas whose bound `CanvasView` is the one 2D view
-//! state (`UiState::uv_view`). The canvas pans with the middle button and zooms with the wheel itself; the Alt chords
-//! are its Alt stand-in ([`UvViewChords`]); every other press is the viewport tool's.
+//! state (`UiState::uv_view`). The canvas pans with the middle button and zooms with the wheel itself; on macOS the
+//! middle button is the viewport tool's, whose middle drag zooms. The Alt chords are its Alt stand-in
+//! ([`UvViewChords`]), which also takes a plain tool drag over when a camera chord goes down mid-drag; every other
+//! press is the viewport tool's.
 // PLAN: `mod view_2d;` in the viewport module is viewport-w4's line.
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
-use craft::ui::canvas::{Canvas, NavigationOptions, StandInKey, ToolHost, ViewTarget, WheelScheme, canvas_space, tool_pass};
+use craft::ui::canvas::{Canvas, MiddlePress, NavigationOptions, StandInKey, ToolHost, ViewTarget, WheelScheme, canvas_space, tool_pass};
 use craft::ui::canvas_controls::CanvasGrid;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::runtime::env::with_env;
@@ -51,11 +53,16 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
     // borrows the app for its tool
     let mut chords = std::mem::take(&mut app.viewport_tool.uv_chords);
     chords.speeds(app.ui.prefs.orbit_scale(), app.ui.prefs.drag_zoom_scale());
+    chords.bindings(&app.bindings);
 
     // The old 2D view zoomed with the plain wheel and let the texture leave the pane
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Zoom;
     navigation.overscroll = true;
+    // On macOS the middle drag zooms and never pans: the viewport tool takes it
+    if app.bindings.platform().is_mac() {
+        navigation.middle_press = MiddlePress::Tool;
+    }
 
     let (width, height) = (f64::from(atlas.0.max(1)), f64::from(atlas.1.max(1)));
     let mut tool_view = None;
@@ -110,11 +117,11 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
 
                     // After the marks, so their parts take a press first and the tool paints over them
                     if let Some(pass) = tool_pass(&body.env) {
+                        app.uv_canvas = Some(pass.id);
                         let host = ToolHost::new().stand_in(StandInKey::Alt, &mut chords);
                         let hosted = host.run(ui, &pass, &mut ViewportTool::new(app, ToolTarget::Uv));
-                        // V held with the Clone tool picks the clone source, so its right click is not the popup's
-                        // PLAN: assumed `ToolHostResponse::held(&self, key: Key) -> bool`, the keys down in the host's pass (L-146 #45, a viewport-w1 framework hunk)
-                        v_held = clone_source_held(app, &|key| hosted.held(key));
+                        // The clone source hold with the Clone tool picks the clone source, so its right click is not the popup's
+                        v_held = clone_source_held(app, &|chord: &craft::keymap::Chord, also| hosted.held_chord(chord, also));
                         tool_view = hosted.view;
                         context = hosted.context;
                     }

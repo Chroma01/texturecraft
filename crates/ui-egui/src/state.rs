@@ -213,6 +213,13 @@ impl Default for BakeCardSections {
     }
 }
 
+impl Windows {
+    /// The settings dialog owns the keyboard between recordings: the shortcuts editor is one of its pages.
+    pub(crate) fn editing_shortcuts(&self) -> bool {
+        self.settings
+    }
+}
+
 /// An action that replaces or ends the project, held while the project has unsaved changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unsaved {
@@ -224,6 +231,12 @@ pub enum Unsaved {
     /// Open this project or mesh file.
     #[cfg(not(target_arch = "wasm32"))]
     Open(String),
+    /// Recheck the recovery selection after the prompt before opening its archive
+    #[cfg(not(target_arch = "wasm32"))]
+    Recover {
+        copy: std::sync::Arc<texturecraft_engine::autosave_cmds::AutosaveCopy>,
+        version: u64,
+    },
     /// Open a project or mesh file's bytes (picked or dropped in the browser): its name and bytes.
     Load(String, std::sync::Arc<Vec<u8>>),
 }
@@ -279,6 +292,8 @@ pub struct Prefs {
     /// 3D view drag zoom speed (1 is the built-in speed) and whether it runs the other way.
     pub zoom_speed: f32,
     pub zoom_inverse: bool,
+    /// Drag axis for the 3D view and the Zoom buttons in both views.
+    pub zoom_axis: crate::zoom_axis::ZoomAxis,
     /// 3D view mouse wheel zoom speed (1 is the built-in speed) and whether it runs the other way.
     pub wheel_speed: f32,
     pub wheel_inverse: bool,
@@ -336,6 +351,7 @@ impl Default for Prefs {
             rotation_speed: DEFAULT_ROTATION_SPEED,
             zoom_speed: 1.0,
             zoom_inverse: false,
+            zoom_axis: crate::zoom_axis::ZoomAxis::default(),
             wheel_speed: 1.0,
             wheel_inverse: false,
             gpu_raytracing: true,
@@ -392,6 +408,12 @@ impl Prefs {
     pub fn drag_zoom_scale(&self) -> f32 {
         let speed = camera_speed(self.zoom_speed, 1.0);
         if self.zoom_inverse { -speed } else { speed }
+    }
+
+    /// How far a drag by `delta` points zooms in, along the chosen zoom axis and at the chosen
+    /// speed and direction; negative when it zooms out.
+    pub fn drag_zoom_in(&self, delta: egui::Vec2) -> f32 {
+        self.zoom_axis.zoom_in_points(delta) * self.drag_zoom_scale()
     }
 
     /// The 3D view's wheel zoom relative to the built-in speed; negative when inverted.

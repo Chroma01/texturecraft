@@ -1,7 +1,7 @@
 use super::Edits;
 use crate::TextureCraftApp;
 use crate::i18n::tr;
-use craft::behavior::IconId;
+use craft::behavior::{IconId, Mixed};
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::contract::overlay::Trigger;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props, Show as _, ShowContainer as _};
@@ -45,6 +45,16 @@ const MAX_DILATION_WIDTH: u32 = 128;
 /// The icon of every section's reset button
 const RESET_ICON: &str = "clock-counter-clockwise";
 
+/// The settings this panel compares across selected texture sets
+pub(super) fn model(settings: &BakeSettings) -> Value {
+    json!({
+        "common": settings.common,
+        "high_poly": settings.high_poly,
+        "cage": settings.cage,
+        "skew": settings.skew,
+    })
+}
+
 /// The Common Settings, Cage and Skew Correction sections, cage and skew greyed with the reason when they can't apply
 pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, settings: &mut BakeSettings) -> Option<Value> {
     let mut reset = Map::new();
@@ -53,26 +63,27 @@ pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, se
         sub_header(ui, tr("Output Settings"), |ui| {
             output_size(ui, edits, &mut settings.common);
             let antialiasing = BakeAntialiasing::ALL.map(|option| (option, antialiasing_label(option)));
-            edits.choice(ui, tr("Antialiasing"), &mut settings.common.antialiasing, &antialiasing);
-            edits.integer(ui, tr("Dilation Width"), &mut settings.common.dilation, 0..=MAX_DILATION_WIDTH);
-            edits.check(ui, tr("Apply Diffusion"), &mut settings.common.apply_diffusion);
+            edits.choice(ui, "common.antialiasing", tr("Antialiasing"), &mut settings.common.antialiasing, &antialiasing);
+            edits.integer(ui, "common.dilation", tr("Dilation Width"), &mut settings.common.dilation, 0..=MAX_DILATION_WIDTH);
+            edits.check(ui, "common.apply_diffusion", tr("Apply Diffusion"), &mut settings.common.apply_diffusion);
         });
         sub_header(ui, tr("High-Poly Parameters"), |ui| {
-            edits.check(ui, tr("Use Low Poly Mesh as High Poly Mesh"), &mut settings.high_poly.use_low_as_high);
+            edits.check(ui, "high_poly.use_low_as_high", tr("Use Low Poly Mesh as High Poly Mesh"), &mut settings.high_poly.use_low_as_high);
             high_poly_scene(app, ui);
 
             // Keep high-poly controls visible when their input is missing
             edits.greyed(has_high, Some(tr("These settings apply once a high poly mesh is loaded.")), |edits| {
-                edits.check(ui, tr("Ignore Backface"), &mut settings.high_poly.ignore_backface);
+                edits.check(ui, "high_poly.ignore_backface", tr("Ignore Backface"), &mut settings.high_poly.ignore_backface);
                 edits.choice(
                     ui,
+                    "high_poly.match_mode",
                     tr("Match"),
                     &mut settings.high_poly.match_mode,
                     &[(MeshMatchMode::Always, tr("Always")), (MeshMatchMode::ByMeshName, tr("By Mesh Name"))],
                 );
-                edits.text(ui, tr("Low Poly Mesh Suffix"), &mut settings.high_poly.low_suffix);
-                edits.text(ui, tr("High Poly Mesh Suffix"), &mut settings.high_poly.high_suffix);
-                edits.text(ui, tr("Ignore Backface Suffix"), &mut settings.high_poly.ignore_backface_suffix);
+                edits.text(ui, "high_poly.low_suffix", tr("Low Poly Mesh Suffix"), &mut settings.high_poly.low_suffix);
+                edits.text(ui, "high_poly.high_suffix", tr("High Poly Mesh Suffix"), &mut settings.high_poly.high_suffix);
+                edits.text(ui, "high_poly.ignore_backface_suffix", tr("Ignore Backface Suffix"), &mut settings.high_poly.ignore_backface_suffix);
             });
         });
     });
@@ -100,6 +111,7 @@ pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, se
         edits.greyed(cage_applies, Some(reason), |edits| {
             edits.choice(
                 ui,
+                "cage.kind",
                 tr("Cage Type"),
                 &mut settings.cage.kind,
                 &[
@@ -111,10 +123,17 @@ pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, se
             if settings.cage.kind == CageType::DistanceBased {
                 paint_button(app, ui, edits, BakePaintTarget::Cage);
                 edits.dependent(ui, true, tr("Cage distances"), |edits, ui| {
-                    edits.number(ui, tr("Max Frontal Distance"), &mut settings.cage.max_frontal, 0.0..=MAX_CAGE_DISTANCE, CAGE_DISTANCE_DECIMALS);
-                    edits.number(ui, tr("Max Rear Distance"), &mut settings.cage.max_rear, 0.0..=MAX_CAGE_DISTANCE, CAGE_DISTANCE_DECIMALS);
-                    edits.check(ui, tr("Relative to Bounding Box"), &mut settings.cage.relative_to_bounding_box);
-                    edits.check(ui, tr("Average Normals"), &mut settings.cage.average_normals);
+                    edits.number(
+                        ui,
+                        "cage.max_frontal",
+                        tr("Max Frontal Distance"),
+                        &mut settings.cage.max_frontal,
+                        0.0..=MAX_CAGE_DISTANCE,
+                        CAGE_DISTANCE_DECIMALS,
+                    );
+                    edits.number(ui, "cage.max_rear", tr("Max Rear Distance"), &mut settings.cage.max_rear, 0.0..=MAX_CAGE_DISTANCE, CAGE_DISTANCE_DECIMALS);
+                    edits.check(ui, "cage.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut settings.cage.relative_to_bounding_box);
+                    edits.check(ui, "cage.average_normals", tr("Average Normals"), &mut settings.cage.average_normals);
                 });
             }
         });
@@ -140,14 +159,15 @@ pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, se
     let skew_reset = section(ui, tr("Skew Correction"), tr("Reset Skew Correction"), &skew_menu, |ui| {
         edits.greyed(skew_applies, Some(skew_unavailable_reason(settings, has_high)), |edits| {
             paint_button(app, ui, edits, BakePaintTarget::Skew);
-            edits.check(ui, tr("Edge Protection"), &mut settings.skew.edge_protection);
+            edits.check(ui, "skew.edge_protection", tr("Edge Protection"), &mut settings.skew.edge_protection);
             let edge_protection = settings.skew.edge_protection;
             edits.dependent(ui, edge_protection, tr("Edge settings"), |edits, ui| {
-                edits.number(ui, tr("Edge Distance"), &mut settings.skew.edge_distance, 0.0..=1.0, 2);
-                edits.number(ui, tr("Edge Contrast"), &mut settings.skew.edge_contrast, 0.0..=1.0, 2);
+                edits.number(ui, "skew.edge_distance", tr("Edge Distance"), &mut settings.skew.edge_distance, 0.0..=1.0, 2);
+                edits.number(ui, "skew.edge_contrast", tr("Edge Contrast"), &mut settings.skew.edge_contrast, 0.0..=1.0, 2);
             });
             edits.choice(
                 ui,
+                "skew.method",
                 tr("Skew Correction Method"),
                 &mut settings.skew.method,
                 &[(SkewCorrectionMethod::MeshNormalsBased, tr("Mesh Normals Based")), (SkewCorrectionMethod::FaceNormalsBased, tr("Face Normals Based"))],
@@ -225,39 +245,44 @@ pub(super) fn antialiasing_label(antialiasing: BakeAntialiasing) -> &'static str
 /// The smallest output size offered, as in the reference; a project saved with a smaller one keeps it
 const SMALLEST_OUTPUT_SIZE: u32 = 32;
 
-/// Width, the link, then the height it ties to the width, as in the reference
+/// Width, the link, then the height it ties to the width, as in the reference. Each shows mixed while the selected
+/// sets differ; toggling the link goes to the command, so over a range each set's height follows its own width, or
+/// keeps its own height when unlinked
 fn output_size(ui: &mut Ui, edits: &mut Edits, settings: &mut CommonBakeSettings) {
     let sizes: Vec<Entry<BakeResolution>> = BakeResolution::ALL
         .into_iter()
         .filter(|resolution| resolution.pixels() >= SMALLEST_OUTPUT_SIZE)
         .map(|resolution| Entry::new(resolution, resolution.pixels().to_string()))
         .collect();
-    let mut linked = settings.resolution_height.is_none();
+    let was_linked = settings.resolution_height.is_none();
+    let mut linked = was_linked;
     let width = settings.resolution;
-    let height = if linked { width } else { settings.resolution_height.unwrap_or(width) };
+    let height = settings.resolution_height.unwrap_or(width);
+    let shown_width = if edits.is_mixed("common.resolution", width) { Mixed::Mixed } else { Mixed::Same(width) };
+    let shown_height = if edits.is_mixed("common.resolution_height", settings.resolution_height) { Mixed::Mixed } else { Mixed::Same(height) };
     let mut picked_width = None;
     let mut picked_height = None;
     Field::new(tr("Output Size")).layout(FieldLayout::Above).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            let events = edits.dress(Select::new(tr("Output Width"), Bind::given(width), &sizes)).show(ui).events;
+            let events = edits.dress(Select::new(tr("Output Width"), Bind::given(shown_width), &sizes)).show(ui).events;
             picked_width = edits.record(&events);
             edits.link(ui, tr("Lock Output Size"), &mut linked, true);
 
             // While linked the height follows the width
-            let events = edits.dress(Select::new(tr("Output Height"), Bind::given(height), &sizes).enabled(!linked)).show(ui).events;
+            let events = edits.dress(Select::new(tr("Output Height"), Bind::given(shown_height), &sizes).enabled(!linked)).show(ui).events;
             picked_height = edits.record(&events);
         });
     });
     if let Some(size) = picked_width {
         settings.resolution = size;
+        edits.set("common.resolution", size);
     }
     if let Some(size) = picked_height {
         settings.resolution_height = Some(size);
+        edits.set("common.resolution_height", size);
     }
-    if linked {
-        settings.resolution_height = None;
-    } else if settings.resolution_height.is_none() {
-        settings.resolution_height = Some(settings.resolution);
+    if linked != was_linked {
+        edits.set_output_size_linked(linked);
     }
 }
 
@@ -341,7 +366,7 @@ fn paint_button(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, targe
                 (tr("Hardness"), &mut brush.hardness, 0.0..=1.0, 2),
             ] {
                 let range = f64::from(*range.start())..=f64::from(*range.end());
-                if let Some(picked) = edits.slider(ui, name, f64::from(*value), range, decimals, true).value() {
+                if let Some(picked) = edits.slider(ui, name, Mixed::Same(f64::from(*value)), range, decimals, true).value() {
                     *value = *picked as f32;
                 }
             }

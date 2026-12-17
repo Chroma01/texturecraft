@@ -7,33 +7,28 @@ use std::sync::Arc;
 
 use craft::host::queue::Priority;
 use craft::i18n::matcher::Matcher;
-use craft::ui::contract::{Bind, ListDrag, MemoKey, MemoProps, SelectMode, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, LeastWidth, ListDrag, MemoKey, MemoProps, SelectMode, Show as _, ShowContainer as _};
+use craft::ui::display::{PictureSize, Text};
 use craft::ui::layout::RowAlign;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetListStyle, PresetRow, PresetRowMenu, PresetSource, PresetState};
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Panel;
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CaptionPlace, TileZoom};
-use egui::{Ui, vec2};
+use egui::Ui;
 use egui_phosphor::regular as ic;
 use serde_json::json;
-use texturecraft_engine::orb_preview::MAX_PREVIEW_SIZE_PX;
 
 use crate::TextureCraftApp;
 use crate::i18n::{tr, trf};
 use crate::shelf_entry::{ShelfEntry, ShelfKey};
-use crate::shelf_preview::ShelfPreview;
 use crate::shelf_query::ShelfQuery;
 use crate::state::UiState;
 use crate::thumbs::{AppThumbKey, Thumbs};
 
-/// The hover preview's side, in points
-const BIG_PREVIEW_SIZE: f32 = 256.0;
 /// The side of the picture a dragged tile shows by the pointer, in points: the medium tile's picture, which the grid already rendered
 const DRAG_PICTURE_SIDE: f32 = 60.0;
-/// How much more urgent the hover preview is than a tile's picture
-const BIG_PREVIEW_PRIORITY_BOOST: u32 = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -350,40 +345,17 @@ impl MemoProps for ShelfRows {
     }
 }
 
-/// Whether `preview` renders on the orb camera, whose allocation limit bounds its size
-fn on_the_orb(preview: &ShelfPreview) -> bool {
-    matches!(
-        preview,
-        ShelfPreview::SmartMask(_)
-            | ShelfPreview::Generator(_)
-            | ShelfPreview::Curvature { .. }
-            | ShelfPreview::GeneratorSet { .. }
-            | ShelfPreview::SmartMaterial(_)
-    )
-}
-
 /// The tip of a tile: the big preview over the name
 fn tip(ui: &mut Ui, app: &TextureCraftApp, entries: &[(ShelfEntry, Option<usize>)], key: &ShelfKey) {
     let Some((entry, _)) = entries.iter().find(|(entry, _)| entry.key() == *key) else { return };
-    let ctx = ui.ctx().clone();
-    let texture = entry.preview(&app.session).and_then(|preview| {
-        // High display scales must respect the orb camera's allocation limit
-        let points = if on_the_orb(&preview) { BIG_PREVIEW_SIZE.min(MAX_PREVIEW_SIZE_PX as f32 / ctx.pixels_per_point()) } else { BIG_PREVIEW_SIZE };
-        app.thumbs.texture(&ctx, &AppThumbKey::hover(preview), points, Priority(Priority::VISIBLE.0 + BIG_PREVIEW_PRIORITY_BOOST))
-    });
-    ui.set_max_width(BIG_PREVIEW_SIZE);
-    ui.vertical_centered(|ui| {
-        let size = vec2(BIG_PREVIEW_SIZE, BIG_PREVIEW_SIZE);
-        match texture {
-            Some(id) => {
-                ui.add(egui::Image::new(egui::load::SizedTexture::new(id, size)));
-            }
-            None => {
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                ui.put(rect, egui::Spinner::new());
-            }
+    Stack::new().width(LeastWidth::Popover).show(ui, |ui, _| {
+        if let Some(preview) = entry.preview(&app.session) {
+            // The name below it says what the picture is
+            app.thumbs.picture("", AppThumbKey::hover(preview)).extent(PictureSize::Fill).show(ui);
         }
-        ui.label(entry.label());
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Text::new(entry.label().to_owned()).show(ui);
+        });
     });
 }
 

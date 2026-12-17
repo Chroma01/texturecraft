@@ -4,7 +4,8 @@
 use craft::ui::canvas::{ActiveMark, Canvas, PanePress, SplitAt, SplitLayout, SplitViews, canvas_space};
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
-use craft::ui::layout::arrange;
+use craft::ui::layout::{RowAlign, arrange};
+use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::in_room;
 use craft::ui::runtime::frame;
 use craft::ui::style::TypeRole;
@@ -221,7 +222,7 @@ fn show_views(
 /// Without a GPU renderer a view has no picture: it says so in its place, as plain text at the pane's centre.
 fn no_gpu_notice(ui: &mut Ui, pane: Rect) {
     in_room(ui, pane, |ui| {
-        ui.centered_and_justified(|ui| {
+        Row::new().fill().align(RowAlign::Center).show(ui, |ui, _| {
             let _ = Text::new(tr("No GPU renderer available")).role(TypeRole::Body).show(ui);
         });
     });

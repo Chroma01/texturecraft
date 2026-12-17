@@ -15,16 +15,20 @@ use craft::ui::contract::{
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::list::{List, ListRow, RowEvent, RowInk, ToggleCell, ToggleState};
 use craft::ui::menu::Menu;
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::pickers::{Select, SelectLook};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 
+use craft::theme::variant::Tone;
+use craft::ui::contract::Politeness;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::text::TextField;
 use egui::Ui;
 use serde_json::json;
 
 use crate::TextureCraftApp;
+use crate::bake_mode::BakeSetSelection;
 use crate::i18n::{tr, trf};
 use crate::shader_settings::INSTANCE_NAME;
 
@@ -194,11 +198,34 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, mode: SetListMode) {
         toolbar(app, ui, &rows, active);
     }
 
+    // The Baking list's Shift range: its sets show selected, and every bake settings panel edits them all
+    let range = match mode {
+        SetListMode::Baking => BakeSetSelection::range(app.ui.texture_sets.bake_selection, &app.session),
+        SetListMode::Painting => None,
+    };
+    if let Some(range) = &range
+        && let Some(row) = rows.get(active)
+    {
+        let count = range.clone().count().to_string();
+        let status = trf("Editing {count} texture sets. Showing settings for {set}.", &[("count", &count), ("set", &row.name)]);
+        Notice::new(Tone::Neutral, status).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+    }
+    let selection = match &range {
+        Some(range) => {
+            let anchor = BakeSetSelection::anchor(app.ui.texture_sets.bake_selection, &app.session);
+            Selection::new(range.clone().map(RowKey::Set).collect(), Some(RowKey::Set(active)), Some(RowKey::Set(anchor)))
+        }
+        None => match app.ui.texture_sets.tile {
+            Some((set, udim)) if set == active => Selection::single(RowKey::Tile(set, udim)),
+            _ => Selection::single(RowKey::Set(active)),
+        },
+    };
+
     let view = app.ui.texture_sets.clone();
     app.ui.texture_sets.focus_editor = false;
     let actions = RefCell::new(Vec::new());
     let lines = Lines::new(&rows, &view.folded);
-    let out = rows_list(ui, mode, &lines, &view, active, owner, &actions);
+    let out = rows_list(ui, mode, &lines, &view, selection, owner, &actions);
 
     apply_events(app, mode, &rows, &out);
     for action in actions.into_inner() {
@@ -351,13 +378,14 @@ fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, rows: &[SetRow], active: usiz
     }
 }
 
-/// The list itself: its columns, the selection, and one `ListRow` per line, its fields reporting into `actions`
+/// The list itself: its columns, the selection, and one `ListRow` per line, its fields reporting into `actions`. The
+/// Baking list takes Shift ranges of sets; the Painting list picks one row
 fn rows_list(
     ui: &mut Ui,
     mode: SetListMode,
     lines: &Lines<'_>,
     view: &TextureSetView,
-    active: usize,
+    selection: Selection<RowKey>,
     owner: (u64, u64),
     actions: &RefCell<Vec<Action>>,
 ) -> CollectionResponse<RowKey, RowEvent> {
@@ -382,9 +410,9 @@ fn rows_list(
         .collect();
     let shader = [Entry::new(0_u8, tr(INSTANCE_NAME))];
 
-    let selected = match view.tile {
-        Some((set, udim)) if set == active => RowKey::Tile(set, udim),
-        _ => RowKey::Set(active),
+    let select_mode = match mode {
+        SetListMode::Painting => SelectMode::Single,
+        SetListMode::Baking => SelectMode::Multi,
     };
     let editing = view.editing;
     let focus_editor = view.focus_editor;
@@ -393,8 +421,10 @@ fn rows_list(
 
     List::<RowKey>::new(tr("Texture sets"))
         .id_salt(("texture_set_list", owner))
-        .select(SelectMode::Single)
-        .selection(Bind::given(Selection::single(selected)))
+        .select(select_mode)
+        .selection(Bind::given(selection))
+        // A Cmd/Ctrl click in the Baking list picks that set alone, as a plain click does: only Shift makes a range
+        .command_click(mode == SetListMode::Baking)
         .tree(true)
         .header(false)
         .columns(columns)
@@ -488,11 +518,18 @@ fn apply_events(app: &mut TextureCraftApp, mode: SetListMode, rows: &[SetRow], o
     for event in &out.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                if let Some(key) = keys.last() {
-                    select(app, *key);
+                // A Shift pick reports its anchor first and its new end last; the sets between them are the range
+                match (keys.first(), keys.last()) {
+                    (Some(first), Some(last)) if mode == SetListMode::Baking && first.set() != last.set() => {
+                        BakeSetSelection::select(app, first.set(), last.set());
+                        app.ui.texture_sets.tile = None;
+                    }
+                    (_, Some(key)) => select(app, *key),
+                    _ => {}
                 }
             }
             CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } => select(app, *key),
+            CollectionEvent::CommandClick { key, .. } => select(app, *key),
             // The project always has an active set: the list keeps it rather than showing none picked
             CollectionEvent::Selection { change: SelectionChange::Clear, .. } => {}
             CollectionEvent::Toggle(edit) => {
@@ -537,8 +574,9 @@ fn apply_events(app: &mut TextureCraftApp, mode: SetListMode, rows: &[SetRow], o
     }
 }
 
-/// Makes `key` the active set, and its tile the picked one for a tile row
+/// Makes `key` the active set, and its tile the picked one for a tile row; a Baking range ends
 fn select(app: &mut TextureCraftApp, key: RowKey) {
+    app.ui.texture_sets.bake_selection = None;
     app.run("textureSet.select", json!({"ts": key.set()}));
     app.ui.texture_sets.tile = match key {
         RowKey::Set(_) => None,

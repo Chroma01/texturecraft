@@ -36,7 +36,7 @@ pub(crate) enum Part {
 
 /// The tabs of the page: each section's title and icon
 fn sections() -> [JumpSection<Part>; 5] {
-    let section = |key, title: &'static str, icon: &'static str| JumpSection { key, title: tr(title).into(), icon: IconId::new(icon).into() };
+    let section = |key, title: &'static str, icon: &'static str| JumpSection::new(key, tr(title), IconId::new(icon).into());
     [
         section(Part::Environment, "Environment settings", "mountains"),
         section(Part::Camera, "Camera settings", "video_camera"),

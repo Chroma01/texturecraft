@@ -19,13 +19,22 @@ use craft::ui::runtime::commands::CommandInput;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::runtime::pen::PenSource;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::embed::{self, CloseDecision};
 use craft::window::policy::Decision;
 use craft::window::system::WindowSystem;
 
 use crate::TextureCraftApp;
+
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+mod pen_contact_filter;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+pub(crate) mod pen_contacts;
+#[cfg(windows)]
+pub use pen_contacts::PenContacts;
 
 /// Each pass of the root window, first in `App::ui`: hands the runtime the native window it answers the hit test of
 /// (Windows) and fits the window to its monitor once.
@@ -76,7 +85,13 @@ fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSy
 
     ctx.data_mut(|data| data.insert_temp(windowing_id(), windowing));
     let fonts = crate::fonts::ui_fonts(crate::i18n::current().code);
-    embed::install(ctx, spec, &fonts).map(drop).map_err(|error| format!("the UI runtime could not be installed: {error}"))
+    embed::install(ctx, spec, &fonts).map(drop).map_err(|error| format!("the UI runtime could not be installed: {error}"))?;
+
+    // Let the runtime track the pen before hiding its touch events from egui
+    #[cfg(windows)]
+    ctx.add_plugin(pen_contact_filter::PenContactFilter);
+
+    Ok(())
 }
 
 /// Installs the runtime on the desktop window's context, once, before the first pass, with the window's `frame`
@@ -140,11 +155,26 @@ impl TextureCraftApp {
         FrameInput::new(root).commands(commands).host(Arc::clone(&self.framework_host))
     }
 
-    /// The framework's part of `App::logic`, after TextureCraft's own: the root window's close path. Unsaved changes
-    /// hold the window open while the Unsaved Changes dialog asks ([`crate::windows::close_requested`]); otherwise
-    /// it closes.
+    /// Continue a Quit that the Unsaved Changes dialog accepted: the close it asks for goes through [`Self::close_path`]
+    /// as confirmed, whatever else is open.
+    pub(crate) fn close_after_quit_prompt(&mut self, ctx: &egui::Context) {
+        self.confirmed_quit_project = Some(self.session.project_id);
+        let _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
+    }
+
+    /// The framework's part of `App::logic`, after TextureCraft's own: the root window's close path. A close waits
+    /// while a modal is open, as the Quit its own question accepted does not. Unsaved changes hold the window open
+    /// while the Unsaved Changes dialog asks ([`crate::windows::close_requested`]); otherwise it closes.
     pub fn close_path(&mut self, ctx: &egui::Context) {
-        embed::logic(ctx, || if crate::windows::close_requested(self) { CloseDecision::Hold } else { CloseDecision::Close });
+        let confirmed_quit = self.confirmed_quit_project.take() == Some(self.session.project_id);
+
+        embed::logic(ctx, || {
+            if (!confirmed_quit && overlay::any_open(ctx, OpenFilter::Modal)) || crate::windows::close_requested(self) {
+                CloseDecision::Hold
+            } else {
+                CloseDecision::Close
+            }
+        });
     }
 }
 
@@ -163,7 +193,7 @@ pub(crate) fn focused_widget(ctx: &egui::Context) -> Option<egui::Id> {
     ctx.memory(|memory| memory.focused()).filter(|_| !craft::ui::runtime::focus::document_focused(ctx))
 }
 
-/// Whether a widget other than the 3D and 2D views has the keyboard.
+/// Whether a control has the keyboard.
 pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {
     focused_widget(ctx).is_some()
 }
