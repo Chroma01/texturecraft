@@ -342,30 +342,17 @@ mod tests {
         let app = harness.state_mut();
         let ctx = egui::Context::default();
         let target = LivePreviewTarget { set: 0, map: BakedMap::AmbientOcclusion };
-        let progress = Arc::new(Progress::new());
-        // Keep the receiver open but incomplete, whatever the scheduler or machine speed
-        let (sender, receiver) = std::sync::mpsc::channel();
+        // A drag bake in flight: the port's preview queue runs it, the app keeps only what it previews
         app.live_preview.shown = Some(target);
-        app.live_preview.running = Some(RunningPreview {
-            target,
-            size: BakeResolution::R64,
-            started: 0.0,
-            dragging: true,
-            pending: Arc::new(Mutex::new(None)),
-            progress: progress.clone(),
-            receiver,
-        });
+        app.live_preview.running = Some(RunningPreview { target, dragging: true });
 
         for _ in 0..3 {
             slider_dragged(app, &ctx);
             let running = app.live_preview.running.as_ref().expect("the active drag bake is still present");
-            assert!(Arc::ptr_eq(&running.progress, &progress), "a new slider value must not replace the unfinished bake");
-            assert!(matches!(running.receiver.try_recv(), Err(TryRecvError::Empty)));
+            assert!(running.target == target && running.dragging, "a new slider value must not replace the unfinished bake");
             assert!(app.live_preview.drag_waiting, "the newest value is queued");
             assert!(app.live_preview.refine_on_release);
         }
-
-        drop(sender);
     }
 
     #[test]

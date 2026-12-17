@@ -277,6 +277,9 @@ fn cancel_prompt(app: &mut TextureCraftApp, pending: &crate::state::Unsaved) {
 fn finish_prompt(app: &mut TextureCraftApp, ctx: &egui::Context, pending: crate::state::Unsaved, discard_after_create: bool) {
     use crate::state::Unsaved;
 
+    // On the desktop the background load clears the modified mark only when the replacement opens.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = discard_after_create;
     app.ui.windows.unsaved = None;
     match pending {
         Unsaved::Quit => app.close_after_quit_prompt(ctx),
