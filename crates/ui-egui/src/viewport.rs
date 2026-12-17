@@ -37,23 +37,6 @@ fn drop_highlight(app: &TextureCraftApp, ui: &Ui, response: &egui::Response) -> 
     Some(set_highlight(ui, set))
 }
 
-/// Whether Baking mode paints a bake map in the 2D view: the bake brush is on and its map applies to the active texture
-/// set's bake settings. Painting mode always shows the 2D view; the other modes show only the 3D view.
-pub(crate) fn bake_painting(app: &TextureCraftApp) -> bool {
-    use texturecraft_engine::core::{BakePaintTarget, CageType};
-
-    app.ui.mode == crate::state::Mode::Baking
-        && app.ui.bake_paint_brush.on
-        && !app.session.doc.bake_meshes.high.is_empty()
-        && app.session.doc.project.texture_sets.get(app.session.ts()).is_some_and(|texture_set| {
-            let settings = &texture_set.bake;
-            match app.ui.bake_paint_brush.target {
-                BakePaintTarget::Skew => settings.skew_applies(),
-                BakePaintTarget::Cage => !settings.high_poly.use_low_as_high && settings.cage.kind == CageType::DistanceBased,
-            }
-        })
-}
-
 /// Whether the open project's active texture set is a UV tile set
 pub(crate) fn uv_tile_project(app: &TextureCraftApp) -> bool {
     app.session.project_open && app.session.doc.project.texture_sets.get(app.session.ts()).is_some_and(|set| set.tile_grid().is_some())

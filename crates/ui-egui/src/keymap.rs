@@ -973,8 +973,7 @@ mod tests {
         // The key stage fires F10 from its place among the pass's events
         let f10 = input.events.iter().position(|event| matches!(event, Event::Key { key: Key::F10, pressed: true, .. }));
         let fired = vec![(f10, "ui.mode.render")];
-        let clicked = keys.take_clicked().into_iter().map(|(at, id, _)| (at, id)).collect();
-        assert_eq!(in_input_order(fired, clicked), ["ui.mode.paint", "ui.mode.paint", "ui.mode.render", "ui.mode.paint"]);
+        assert_eq!(in_input_order(fired, keys.take_clicked()), ["ui.mode.paint", "ui.mode.paint", "ui.mode.render", "ui.mode.paint"]);
     }
 
     #[test]
