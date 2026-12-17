@@ -17,12 +17,12 @@ use texturecraft_engine::session::ViewMode;
 
 use crate::TextureCraftApp;
 use crate::axis_gizmo::AxisGizmo;
-use crate::bake_mode::{bake_bar, bake_checks, bake_visualization_panel};
+use crate::bake_mode::{bake_bar, bake_checks, bake_visualization_panel, failed_maps_line};
 use crate::i18n::{tr, trf};
 use crate::nav_buttons;
 use crate::nav_view::NavView;
 use crate::render_mode;
-use crate::state::Mode;
+use crate::state::{Mode, ViewLayout};
 use crate::view_mode_picker;
 
 /// The edge of the view a slot sits on.
@@ -245,6 +245,8 @@ pub(crate) struct FurnitureOutputs {
     pub(crate) bake_bar: Option<bake_bar::BarOutput>,
     /// The Baking card's edit.
     pub(crate) bake_card: Option<bake_visualization_panel::CardEdit>,
+    /// The failed-maps line's link press.
+    pub(crate) failed_maps: Option<craft::ui::notices::NoticeOutput>,
 }
 
 /// The members built in this pass with the slot of each.
@@ -272,7 +274,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, view: NavView, canvas
     arrange_members(app, ui, view, canvas.as_deref(), &mut outs);
 
     // Each filled slot is applied once the members' shared borrow of the app has ended
-    let FurnitureOutputs { camera, tile_info, view_mode, nav, render, bake_bar, bake_card } = outs;
+    let FurnitureOutputs { camera, tile_info, view_mode, nav, render, bake_bar, bake_card, failed_maps } = outs;
     if let Some(pick) = camera.and_then(|out| out.events.committed().copied()) {
         match pick {
             CameraPick::Default => app.run("camera.select", json!({})),
@@ -298,6 +300,14 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, view: NavView, canvas
     if let Some(edit) = bake_card {
         edit.apply(app);
     }
+    if let Some(output) = failed_maps {
+        failed_maps_line::apply(app, &output);
+    }
+}
+
+/// Whether `view` holds Baking's bar and the lines above it: the 3D view, or the 2D view when the layout shows it alone
+fn bake_pane(app: &TextureCraftApp, view: NavView) -> bool {
+    app.ui.mode == Mode::Baking && (view == NavView::Scene || app.ui.layout == ViewLayout::Only2D)
 }
 
 /// Builds the view's members over a shared borrow of the app and shows them; each member with an output fills its own field of `outs`.
@@ -310,7 +320,7 @@ fn arrange_members(app: &TextureCraftApp, ui: &mut Ui, view: NavView, canvas: Op
     let entries = camera_entries(app);
     let gizmo = axis_gizmo(app, canvas);
     let set_label = canvas.copied().and_then(|view| crate::uv_tile_grid::hover_label(&app.session, app.ui.uv_tile_info, &view, ui.ctx().pointer_hover_pos()));
-    let FurnitureOutputs { camera, tile_info, view_mode, nav, render, bake_bar, bake_card } = outs;
+    let FurnitureOutputs { camera, tile_info, view_mode, nav, render, bake_bar, bake_card, failed_maps } = outs;
 
     let mut members = Members { placed: Vec::new(), slots: Vec::new() };
     members.add(camera_select(app, &entries, camera), Slot::new(Top, Centre, 0));
@@ -324,11 +334,18 @@ fn arrange_members(app: &TextureCraftApp, ui: &mut Ui, view: NavView, canvas: Op
     if scene {
         members.add(render_mode::card(app, render), Slot::new(Top, Start, 2));
     }
-    if baking {
+    // The Baking card belongs to the 3D view, whose overlays it switches
+    if baking && scene {
         members.add(bake_visualization_panel::card(app, bake_card), Slot::new(Top, Start, 3));
+    }
+    // Baking's bar sits under one view only (the 3D one in a split). Above the bar: the compiling shaders notice, the
+    // line on the last bake's failed maps, then the warnings for the next bake
+    if bake_pane(app, view) {
         members.add(bake_bar::bar(app, bake_bar), Slot::new(Bottom, Centre, 0));
         members.add(bake_bar::status(app), Slot::new(Bottom, Centre, 1));
-        members.add(bake_checks::warnings_line(app), Slot::new(Bottom, Centre, 2));
+        members.add(crate::shader_compile_notice::placed(app), Slot::new(Bottom, Centre, 2));
+        members.add(failed_maps_line::failed_maps_line(app, failed_maps), Slot::new(Bottom, Centre, 3));
+        members.add(bake_checks::warnings_line(app), Slot::new(Bottom, Centre, 4));
     }
     if let Some(gizmo) = gizmo {
         members.add(Some(Placed::new("axis gizmo", gizmo)), Slot::new(Bottom, if scene { Start } else { End }, 0));

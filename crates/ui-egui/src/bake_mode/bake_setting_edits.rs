@@ -3,11 +3,12 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use texturecraft_engine::Session;
+use texturecraft_engine::bake::BakeDistanceLimits;
 use texturecraft_engine::core::BakeSettings;
 
 /// Explicit edits in a range, including choices that already match the active texture set
-#[derive(Default)]
 pub(super) struct BakeSettingEdits {
+    pub(super) distance_limits: BakeDistanceLimits,
     pub(super) others: Vec<Value>,
     pub(super) patch: Map<String, Value>,
     pub(super) position_one_axis: Option<bool>,
@@ -15,6 +16,10 @@ pub(super) struct BakeSettingEdits {
 }
 
 impl BakeSettingEdits {
+    pub(super) fn new(session: &Session) -> Self {
+        Self { distance_limits: session.bake_distance_limits(), others: Vec::new(), patch: Map::new(), position_one_axis: None, output_size_linked: None }
+    }
+
     /// Capture only the settings that the panel will compare
     pub(super) fn capture_other_sets(&mut self, session: &Session, range: Option<&RangeInclusive<usize>>, model: impl FnMut(&BakeSettings) -> Value) {
         let active = session.ts();

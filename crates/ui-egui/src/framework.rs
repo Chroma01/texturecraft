@@ -155,16 +155,16 @@ impl TextureCraftApp {
         FrameInput::new(root).commands(commands).host(Arc::clone(&self.framework_host))
     }
 
-    /// Continue a Quit that the Unsaved Changes dialog accepted: the close it asks for goes through [`Self::close_path`]
-    /// as confirmed, whatever else is open.
+    /// Continue a Quit that the bake-running or unsaved-changes question accepted: the close it asks for goes through
+    /// [`Self::close_path`] as confirmed, whatever else is open.
     pub(crate) fn close_after_quit_prompt(&mut self, ctx: &egui::Context) {
         self.confirmed_quit_project = Some(self.session.project_id);
         let _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
     }
 
     /// The framework's part of `App::logic`, after TextureCraft's own: the root window's close path. A close waits
-    /// while a modal is open, as the Quit its own question accepted does not. Unsaved changes hold the window open
-    /// while the Unsaved Changes dialog asks ([`crate::windows::close_requested`]); otherwise it closes.
+    /// while a modal is open, as the Quit its own question accepted does not. A running bake or unsaved changes hold
+    /// the window open while their question asks ([`crate::windows::close_requested`]); otherwise it closes.
     pub fn close_path(&mut self, ctx: &egui::Context) {
         let confirmed_quit = self.confirmed_quit_project.take() == Some(self.session.project_id);
 

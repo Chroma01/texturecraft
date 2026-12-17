@@ -132,6 +132,7 @@ const LISTED_SHORTCUTS: &[ShortcutListEntry] = &[
     ShortcutListEntry::new("ui.resetPanelLayout", "Reset panel layout", None),
     ShortcutListEntry::new("ui.navButtons", "Navigation buttons", None),
     ShortcutListEntry::new("ui.uvChecker", "UV checker", None),
+    ShortcutListEntry::new("ui.bake.highPolyCage", "Show/hide high poly and cage", None),
 ];
 
 /// The listed rows that neither the menu catalog nor the engine's commands give a group, with their group.

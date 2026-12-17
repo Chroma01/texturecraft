@@ -194,9 +194,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, mode: SetListMode) {
     let active = app.session.ts();
     forget_gone(&mut app.ui.texture_sets, &rows, active);
 
-    if mode == SetListMode::Painting {
-        toolbar(app, ui, &rows, active);
-    }
+    toolbar(app, ui, mode, &rows, active);
 
     // The Baking list's Shift range: its sets show selected, and every bake settings panel edits them all
     let range = match mode {
@@ -318,8 +316,9 @@ fn forget_gone(view: &mut TextureSetView, rows: &[SetRow], active: usize) {
     }
 }
 
-/// The Painting mode's bar: the visibility menu, solo and the descriptions menu
-fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, rows: &[SetRow], active: usize) {
+/// The list's bar in both modes: the visibility menu and solo, then at the far end the descriptions menu in Painting
+/// mode and the menu that checks sets for the bake in Baking mode
+fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, mode: SetListMode, rows: &[SetRow], active: usize) {
     let visibility = [
         Entry::heading(tr("Visibility")),
         Entry::new("showAll", tr("Show All")).icon(IconSpec::svg(IconId::new("eye"))),
@@ -336,17 +335,34 @@ fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, rows: &[SetRow], active: usiz
         ]
         .map(|(mode, label)| Entry::new(mode, label).checked(mode == current)),
     );
+    let checked = rows.iter().filter(|row| row.include).count();
+    // Each item is one `bake.settings` call over every set, so it is one undo step and an agent can do the same
+    let bake_checks = [
+        Entry::heading(tr("Bake")),
+        Entry::new("check", tr("Check All Texture Sets")).icon(IconSpec::svg(IconId::new("check"))).enabled(checked < rows.len()),
+        Entry::new("uncheck", tr("Uncheck All Texture Sets")).icon(IconSpec::svg(IconId::new("square"))).enabled(checked > 0),
+        Entry::new("invert", tr("Invert Checked Texture Sets")).icon(IconSpec::svg(IconId::new("swap_horizontal"))).enabled(!rows.is_empty()),
+    ];
     let solo = rows.len() > 1 && rows.iter().enumerate().all(|(index, row)| row.visible == (index == active));
     let can_solo = rows.len() > 1;
 
     let mut shown_mode = None;
     let mut picked_mode = None;
+    let mut picked_check = None;
     let mut run_solo = false;
-    let bar = Bar::new(tr("Texture set tools"), BarKind::Tool).trailing(|ui, _| {
+    let bar = Bar::new(tr("Texture set tools"), BarKind::Tool).trailing(|ui, _| match mode {
         // The descriptions choice is the list's own look, so it stays in the UI, at the bar's far end
-        let button = IconButton::new(IconSpec::svg(IconId::new("list"))).label(tr("Texture set list settings")).popup(PopupKind::Menu).show(ui);
-        if let Some(mode) = Menu::new(tr("Descriptions")).opened_by(&button.response, Trigger::Press).pick(ui, &descriptions).picked {
-            picked_mode = Some(mode);
+        SetListMode::Painting => {
+            let button = IconButton::new(IconSpec::svg(IconId::new("list"))).label(tr("Texture set list settings")).popup(PopupKind::Menu).show(ui);
+            if let Some(mode) = Menu::new(tr("Descriptions")).opened_by(&button.response, Trigger::Press).pick(ui, &descriptions).picked {
+                picked_mode = Some(mode);
+            }
+        }
+        SetListMode::Baking => {
+            let button = IconButton::new(IconSpec::svg(IconId::new("list"))).label(tr("Texture sets to bake")).popup(PopupKind::Menu).show(ui);
+            if let Some(check) = Menu::new(tr("Bake")).opened_by(&button.response, Trigger::Press).pick(ui, &bake_checks).picked {
+                picked_check = Some(check);
+            }
         }
     });
     bar.show(ui, |ui, _| {
@@ -375,6 +391,15 @@ fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, rows: &[SetRow], active: usiz
     }
     if let Some(mode) = picked_mode {
         app.ui.texture_sets.descriptions = mode;
+    }
+    let check = match picked_check {
+        Some("check") => Some(json!({"ts": "all", "enabled": true})),
+        Some("uncheck") => Some(json!({"ts": "all", "enabled": false})),
+        Some("invert") => Some(json!({"ts": "all", "invertEnabled": true})),
+        _ => None,
+    };
+    if let Some(params) = check {
+        app.run("bake.settings", params);
     }
 }
 

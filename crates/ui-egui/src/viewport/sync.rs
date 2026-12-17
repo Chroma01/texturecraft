@@ -22,12 +22,17 @@ use crate::gpu::{AuxView, GpuReports, ViewCallback};
 use crate::i18n::trf;
 
 /// The shader's view modes (`Shade::view_mode`): the material, one channel, the aux texture (mesh map, mask or quick
-/// mask), the UV checker, the combined normal
+/// mask), the UV checker, the combined normal, flat grey (2D only)
 const VIEW_MODE_MATERIAL: u32 = 0;
 const VIEW_MODE_CHANNEL: u32 = 1;
 const VIEW_MODE_AUX_TEXTURE: u32 = 2;
 const VIEW_MODE_UV_CHECKER: u32 = 3;
 const VIEW_MODE_NORMAL_HEIGHT_MESH: u32 = 4;
+const VIEW_MODE_UV_NEUTRAL: u32 = 5;
+
+/// Where a test reads the view mode and wireframe of the last 2D frame
+#[cfg(test)]
+const TEST_UV_VIEW_MODE: &str = "uv_frame_view_mode";
 
 /// How often the viewport checks whether the padding map across UV seams is ready: its worker does not request a frame
 const SEAM_PADDING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -62,6 +67,18 @@ fn wireframe_shown(ui: &crate::state::UiState, polygon_fill_tool: bool) -> bool 
 /// How the 2D view shades the active set: the view mode, the set's height settings, the wireframe and the background
 pub(super) fn shade(app: &TextureCraftApp) -> Shade {
     shade_for_view(app, Some(app.session.ts()))
+}
+
+/// The 2D view's shading: with Bake mode's Neutral Material picked, flat grey under the UV edges, as the 3D view shows no
+/// painted material
+pub(super) fn shade_2d(app: &TextureCraftApp) -> Shade {
+    let mut shade = shade(app);
+    if super::neutral_shown(app) {
+        shade.view_mode = VIEW_MODE_UV_NEUTRAL;
+        shade.wireframe = true;
+    }
+
+    shade
 }
 
 /// How a view shades the mesh with the height settings of texture set `texture_set_index`. The 3D view passes none: it
@@ -206,6 +223,10 @@ impl PendingSync {
     /// first. A measuring run has no picture slot and adds nothing.
     pub(crate) fn add(&mut self, app: &mut TextureCraftApp, space: &CanvasSpace, mut frame: Frame) {
         frame.shade.bake = super::bake_visualization(app);
+        #[cfg(test)]
+        if matches!(frame.kind, ViewKind::Uv { .. }) {
+            self.ctx.data_mut(|data| data.insert_temp(egui::Id::unique(TEST_UV_VIEW_MODE), (frame.shade.view_mode, frame.shade.wireframe)));
+        }
         let Some(gpu) = &app.gpu else { return };
         let Some(slot) = space.picture_slot() else { return };
 
@@ -412,6 +433,41 @@ mod tests {
 
         assert_eq!(positions.len(), 2, "both views draw their frame: {positions:?}");
         assert!(positions[0] < positions[1], "the view carrying the scene update draws first: {positions:?}");
+    }
+
+    #[test]
+    fn the_baking_2d_view_shows_the_picked_map_or_flat_grey_for_the_neutral_material() {
+        use crate::state::Mode;
+
+        // App creation and frames both set the shared UI language
+        let _language_guard = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let session = Session::new_project("Baking 2D", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
+        harness.state_mut().ui.mode = Mode::Baking;
+        harness.state_mut().ui.layout = ViewLayout::Split;
+        harness.state_mut().ui.bake_visualization.neutral_shown = true;
+        harness.run_steps(4);
+        let uv_frame = |harness: &Harness<'_, TextureCraftApp>| {
+            harness.ctx.data(|data| data.get_temp::<(u32, bool)>(egui::Id::unique(TEST_UV_VIEW_MODE))).expect("the 2D view submitted a frame")
+        };
+        assert_eq!(uv_frame(&harness), (VIEW_MODE_UV_NEUTRAL, true), "flat grey under the UV edges");
+
+        harness.state_mut().session.view = ViewMode::MeshMap(BakedMap::AmbientOcclusion);
+        harness.run_steps(3);
+        assert_eq!(uv_frame(&harness).0, VIEW_MODE_AUX_TEXTURE, "a picked map shows in the 2D view too");
+
+        let app = harness.state_mut();
+        app.session.view = ViewMode::Material;
+        app.session.bake_preview_begin_with(Vec::new(), true);
+        assert_eq!(shade_2d(app).view_mode, VIEW_MODE_UV_NEUTRAL, "a bake that leaves the view alone keeps the setup material");
+
+        app.session.bake_preview_begin(Vec::new());
+        texturecraft_engine::execute(&mut app.session, "bake.preview", &json!({"show": "material"})).unwrap();
+        assert_eq!(shade_2d(app).view_mode, VIEW_MODE_MATERIAL, "the live preview's Material choice takes over the 2D view");
     }
 
     #[test]

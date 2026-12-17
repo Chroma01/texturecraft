@@ -235,17 +235,19 @@ fn map_look(state: &BakeMapState) -> StateLook {
 fn baking_process(ui: &mut Ui, maps: &[BakeLogMap], issues_only: bool, reveal: Option<(usize, BakedMap)>) -> Option<(usize, BakedMap)> {
     let shown: Vec<&BakeLogMap> = maps.iter().filter(|row| !issues_only || row.state.is_issue()).collect();
     let reveal = reveal.filter(|_| !issues_only).and_then(|(set, map)| {
-        let at = shown.iter().position(|row| row.texture_set == set && row.map == map)?;
+        let named = |row: &BakeLogMap| row.texture_set == set && row.map == map;
+        let at = shown.iter().position(|row| named(row) && row.state == BakeMapState::Baking).or_else(|| shown.iter().position(|row| named(row)))?;
         // The next map comes into view too, so the list shows what follows the map being baked
-        let next = shown.get(at + 1).or_else(|| shown.get(at))?;
-        Some((next.texture_set, next.map))
+        Some((at + 1).min(shown.len().saturating_sub(1)))
     });
 
     let mut list = List::new(list_name(BakingLogTab::BakingProcess).to_owned()).select(SelectMode::None);
     if let Some(key) = reveal {
         list = list.reveal(key);
     }
-    let source = keyed(&shown, |row: &&BakeLogMap| (row.texture_set, row.map));
+    // Rows are keyed by their place in bake order: the same set and map can appear more than once in a bake request
+    let order: Vec<usize> = (0..shown.len()).collect();
+    let source = keyed(&order, |at: &usize| *at);
     let out = list.show_items(ui, &source, &mut |_, item| {
         let row = shown[item.at];
         let name = format!("{} {}", row.set_name, tr(baked_map_label(row.map)));
@@ -257,7 +259,7 @@ fn baking_process(ui: &mut Ui, maps: &[BakeLogMap], issues_only: bool, reveal: O
         list_row
     });
     out.events.into_iter().find_map(|event| match event {
-        CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == OPEN => Some(key),
+        CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == OPEN => shown.get(at).map(|row| (row.texture_set, row.map)),
         _ => None,
     })
 }

@@ -170,7 +170,7 @@ fn presets(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, open
         app.ui.bake_presets_open = false;
     }
     if apply_all {
-        app.run("bake.settings", crate::bake_presets::apply_params(json!("all"), settings));
+        app.run("bake.copy", json!({ "what": "settings", "ts": "all" }));
         app.ui.bake_presets_open = false;
     }
 }

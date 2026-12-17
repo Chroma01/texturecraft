@@ -59,8 +59,9 @@ fn text(notice: ShaderCompileNotice) -> String {
 }
 
 /// The viewport-wide notice while pipelines compile, a card announced politely as its count changes: `layout.rs`
-/// places it at the bottom of the views. `None` while nothing compiles. The pass's `central` marks the hint shown
-/// and asks for the next look at the progress, since a member borrows the app shared.
+/// places it at the bottom of the views, and in Baking the bake pane's furniture stacks it above the bake bar. `None`
+/// while nothing compiles. The pass's `central` marks the hint shown and asks for the next look at the progress, since a
+/// member borrows the app shared.
 pub(crate) fn placed(app: &TextureCraftApp) -> Option<Placed<'_>> {
     let notice = app.shader_compile?;
     let card = Notice::new(Tone::Neutral, text(notice)).layout(NoticeLayout::Card).announce(Politeness::Polite);
@@ -129,5 +130,28 @@ mod tests {
 
         assert!(harness.query_by_label_contains("Compiling GPU shaders").is_none(), "the notice goes with the round");
         assert_eq!(inspect(&mut harness), serde_json::Value::Null);
+    }
+
+    /// In bake mode the notice stacks above the bake bar, which used to hide all but a sliver of it
+    #[test]
+    fn the_notice_sits_above_the_bake_bar() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = texturecraft_engine::sample_session(256, 64).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1600.0, 960.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
+        let compiles = Arc::new(texturecraft_render::PipelineCompiles::default());
+        let mut link = crate::gpu::tests::link();
+        link.compiles = compiles.clone();
+        harness.state_mut().gpu = Some(link);
+        harness.state_mut().ui.mode = crate::state::Mode::Baking;
+        compiles.start();
+        harness.run_steps(2);
+
+        let notice = harness.get_by_label_contains("Compiling GPU shaders").rect();
+        let back = harness.get_by_role_and_label(egui::Role::Button, "Return to Painting Mode").rect();
+
+        assert!(notice.bottom() < back.top(), "the notice {notice:?} must sit above the bake bar's button {back:?}");
     }
 }

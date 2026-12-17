@@ -2,6 +2,7 @@
 //! callbacks that render them.
 
 use egui::Ui;
+use texturecraft_engine::ViewMode;
 use texturecraft_render::SetHighlight;
 
 use crate::TextureCraftApp;
@@ -45,13 +46,22 @@ pub(crate) fn uv_tile_project(app: &TextureCraftApp) -> bool {
 /// What bake mode's 3D view draws besides the low poly (nothing in the other modes)
 fn bake_visualization(app: &TextureCraftApp) -> Option<texturecraft_render::BakeVisualization> {
     // Setup meshes can cover the low-poly map preview; keep the switches for when setup resumes
-    if app.ui.mode != crate::state::Mode::Baking || app.session.bake_preview_active() {
+    if app.ui.mode != crate::state::Mode::Baking || app.session.bake_preview_takes_view() {
         return None;
     }
 
     let mut visualization = app.ui.bake_visualization.visualization(app.session.ts());
     visualization.matching_error.shown &= crate::bake_mode::matching_error_applies(&app.session);
     Some(visualization)
+}
+
+/// Whether Bake mode's view list has Neutral Material picked: the 3D view lights the mesh with the neutral material and
+/// the 2D view shows flat grey, unless a bake's live preview takes the view
+pub(crate) fn neutral_shown(app: &TextureCraftApp) -> bool {
+    app.ui.mode == crate::state::Mode::Baking
+        && app.session.view == ViewMode::Material
+        && app.ui.bake_visualization.neutral_shown
+        && !app.session.bake_preview_takes_view()
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use crate::uv_tile_grid::UvTileMarks;
 use crate::uv_view::{self, SavedUvView};
 use crate::viewport::layout::VIEW_2D;
 use crate::viewport::paint_tool::{ViewTarget as ToolTarget, ViewportTool, clone_source_held, tool_acts};
-use crate::viewport::sync::{PendingSync, shade};
+use crate::viewport::sync::{PendingSync, shade_2d};
 
 /// Shows the 2D pane in `ui`'s rect: follows this pass's divider drag (`divider_move`, the pane's size before and
 /// after it), migrates a view saved in the old fields, takes F's request, shows the canvas with its marks, the painted
@@ -88,7 +88,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui, sync: &mut PendingSyn
                         size: [0, 0],
                         kind: uv_view::uv_frame_kind(&space.view, ts, atlas),
                         camera: app.session.camera,
-                        shade: shade(app),
+                        shade: shade_2d(app),
                         visible: app.session.doc.project.texture_sets.iter().map(|set| set.visible).collect(),
                         overlay: Vec::new(),
                     };

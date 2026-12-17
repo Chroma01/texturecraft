@@ -6,9 +6,11 @@ use craft::imaging::ui::adjust::{Levels as LevelValues, LevelsEditor, LevelsFiel
 use craft::imaging::ui::histogram::QuarterGuides;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, Switch};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Entry, Politeness, Props as _, Show as _, ShowContainer as _};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::sections::Section;
@@ -122,6 +124,11 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             editor = editor.histogram(data);
         }
         let shown = editor.show(ui);
+        // A field left with text that is no number keeps it and the focus: the switch of the curve edited waits for it
+        let invalid_draft = shown.invalid;
+        if invalid_draft {
+            Notice::new(Tone::Warn, tr("Enter a finite number").to_string()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+        }
         let events: Vec<EditEvent<LevelValues>> = shown.edit.events.iter().cloned().collect();
         if let Some((value, merge)) = merged(ui.ctx(), &events).into_iter().reduce(|(_, merge), (value, next)| (value, merge && next)) {
             edited = LevelsCurve {
@@ -136,7 +143,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
 
         if shows_colors {
             let shown = Segmented::new(tr("Histogram view").to_string(), Bind::given(display), &display_entries).show(ui);
-            if let Some(view) = shown.events.value().copied().filter(|view| *view != display) {
+            if let Some(view) = shown.events.value().copied().filter(|view| *view != display && !invalid_draft) {
                 picked_display = Some(view);
 
                 // The focus follows the pick to its segment, as a keyboard pick leaves it, out of a number field the

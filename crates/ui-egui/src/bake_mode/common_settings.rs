@@ -28,8 +28,7 @@ const RESET_AND_CLEAR: usize = 2;
 /// The cage list holds one file, so one row shows while it is empty
 const CAGE_LIST_MIN_ROWS: u16 = 1;
 
-/// Largest cage distance the sliders offer, and their decimals (relative to the bounding box, the reference's range)
-const MAX_CAGE_DISTANCE: f32 = 0.05;
+/// Decimals of the cage distance fields
 const CAGE_DISTANCE_DECIMALS: usize = 4;
 
 /// A paint brush's first value: half the frontal distance for the cage, full correction for skew
@@ -123,15 +122,16 @@ pub(super) fn show(app: &mut TextureCraftApp, ui: &mut Ui, edits: &mut Edits, se
             if settings.cage.kind == CageType::DistanceBased {
                 paint_button(app, ui, edits, BakePaintTarget::Cage);
                 edits.dependent(ui, true, tr("Cage distances"), |edits, ui| {
+                    let max_cage_distance = edits.distance_limits().cage(settings.cage.relative_to_bounding_box);
                     edits.number(
                         ui,
                         "cage.max_frontal",
                         tr("Max Frontal Distance"),
                         &mut settings.cage.max_frontal,
-                        0.0..=MAX_CAGE_DISTANCE,
+                        0.0..=max_cage_distance,
                         CAGE_DISTANCE_DECIMALS,
                     );
-                    edits.number(ui, "cage.max_rear", tr("Max Rear Distance"), &mut settings.cage.max_rear, 0.0..=MAX_CAGE_DISTANCE, CAGE_DISTANCE_DECIMALS);
+                    edits.number(ui, "cage.max_rear", tr("Max Rear Distance"), &mut settings.cage.max_rear, 0.0..=max_cage_distance, CAGE_DISTANCE_DECIMALS);
                     edits.check(ui, "cage.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut settings.cage.relative_to_bounding_box);
                     edits.check(ui, "cage.average_normals", tr("Average Normals"), &mut settings.cage.average_normals);
                 });

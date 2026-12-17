@@ -70,14 +70,9 @@ pub(crate) enum ViewChoice {
 #[derive(Clone, Default)]
 struct OtherPickerOpen(bool);
 
-/// Whether Bake mode lights the mesh with the neutral material (unless the painted one is asked for)
-fn neutral_shown(app: &TextureCraftApp) -> bool {
-    app.ui.mode == crate::state::Mode::Baking && app.session.view == ViewMode::Material && app.ui.bake_visualization.neutral_shown
-}
-
 /// The pick that stands for the view now
 fn current(app: &TextureCraftApp) -> ViewChoice {
-    if neutral_shown(app) {
+    if crate::viewport::neutral_shown(app) {
         return ViewChoice::NeutralMaterial;
     }
     match app.session.view {

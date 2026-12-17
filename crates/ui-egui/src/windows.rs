@@ -109,10 +109,12 @@ fn discard_replaced_prompt(app: &mut TextureCraftApp) {
 
     app.prompt_project_id = app.session.project_id;
     app.ui.windows.unsaved = None;
-    // The question names the replaced project; it closes at the host's next run as closed from outside
+    app.ui.windows.bake_running = None;
+    // The questions name the replaced project; they close at the host's next run as closed from outside
     if let Some(id) = app.framework_dialogs.get_mut::<HostedUnsavedChangesDialog>().map(|dialog| dialog.id()) {
         app.framework_dialogs.close_by_id(id);
     }
+    crate::bake_running::close_prompt(app);
     #[cfg(not(target_arch = "wasm32"))]
     {
         app.saving_for_prompt = false;
@@ -120,10 +122,13 @@ fn discard_replaced_prompt(app: &mut TextureCraftApp) {
     }
 }
 
-/// Hold `then` (quitting, opening or closing a project) behind the unsaved-changes dialog when
-/// the project has unsaved changes; false when it can go ahead now.
+/// Hold `then` (quitting, opening, creating or closing a project) behind the bake-running question, then the unsaved-changes one; false when it can go ahead now
 pub(crate) fn ask_to_save(app: &mut TextureCraftApp, then: crate::state::Unsaved) -> bool {
     discard_replaced_prompt(app);
+    if crate::bake_running::ask_to_stop(app, &then) {
+        return true;
+    }
+
     if app.session.modified {
         app.ui.windows.unsaved = Some(then);
     }
@@ -161,14 +166,16 @@ pub(crate) fn close_requested(app: &mut TextureCraftApp) -> bool {
     prompted
 }
 
-/// Quitting, opening or closing a project with unsaved changes asks whether to save them first
-/// (in the browser, Save downloads the project). Save is the question's held reply: it starts the
-/// save, and the question closes with it only once that save wrote the changes. It runs after the dialog host, so a
-/// reply acts in the pass that gives it; a question it opens shows from the next pass, which it asks for.
+/// Quitting, opening, creating or closing a project with unsaved changes asks whether to save them first
+/// (in the browser, Save downloads the project); a running bake asks first whether to stop it. Save is the question's
+/// held reply: it starts the save, and the question closes with it only once that save wrote the changes. It runs
+/// after the dialog host, so a reply acts in the pass that gives it; a question it opens shows from the next pass,
+/// which it asks for.
 pub(crate) fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
     use crate::state::Unsaved;
 
     discard_replaced_prompt(app);
+    crate::bake_running::show(app, ctx);
 
     // A question the host closed from outside (automation's cancel) answers Cancel; a replaced project's already
     // cleared `unsaved`, so its closing finds nothing pending below
@@ -275,20 +282,17 @@ fn cancel_prompt(app: &mut TextureCraftApp, pending: &crate::state::Unsaved) {
 
 /// Runs the action the question held, once its changes are saved or let go.
 fn finish_prompt(app: &mut TextureCraftApp, ctx: &egui::Context, pending: crate::state::Unsaved, discard_after_create: bool) {
+    app.ui.windows.unsaved = None;
+    go_ahead(app, ctx, pending, discard_after_create);
+}
+
+/// Quit, open, create or close; `discard_after_create` re-marks the project modified if creating fails
+pub(crate) fn go_ahead(app: &mut TextureCraftApp, ctx: &egui::Context, pending: crate::state::Unsaved, discard_after_create: bool) {
     use crate::state::Unsaved;
 
-    // On the desktop the background load clears the modified mark only when the replacement opens.
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = discard_after_create;
-    app.ui.windows.unsaved = None;
     match pending {
         Unsaved::Quit => app.close_after_quit_prompt(ctx),
         Unsaved::Command(id) => crate::menus::invoke(app, ctx, &id),
-        #[cfg(not(target_arch = "wasm32"))]
-        Unsaved::CreateProject(opening_id) => {
-            crate::new_project_advanced::finish_create(app, ctx, opening_id);
-        }
-        #[cfg(target_arch = "wasm32")]
         Unsaved::CreateProject(opening_id) => {
             if !crate::new_project_advanced::finish_create(app, ctx, opening_id) && discard_after_create {
                 app.session.modified = true;
@@ -642,10 +646,13 @@ pub fn open_path(app: &mut TextureCraftApp, path: &str) {
 pub(crate) fn open_dropped_path(app: &mut TextureCraftApp, path: String, remaining: std::collections::VecDeque<std::path::PathBuf>) {
     if remaining.is_empty() {
         open_path(app, &path);
-    } else if app.session.modified {
-        ask_to_save(app, crate::state::Unsaved::OpenDropped { path, remaining: std::sync::Arc::new(remaining) });
-    } else {
-        open_project(app, &path, remaining);
+        return;
+    }
+
+    let remaining = std::sync::Arc::new(remaining);
+    let pending = crate::state::Unsaved::OpenDropped { path: path.clone(), remaining: remaining.clone() };
+    if !ask_to_save(app, pending) {
+        open_project(app, &path, std::sync::Arc::unwrap_or_clone(remaining));
     }
 }
 
@@ -657,13 +664,27 @@ pub(crate) fn recover_path(app: &mut TextureCraftApp, copy: texturecraft_engine:
         return;
     }
 
-    open_project(app, &copy.path, Default::default());
+    finish_recovery_open(app, &copy, version);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_recovery_open(app: &mut TextureCraftApp, copy: &texturecraft_engine::autosave_cmds::AutosaveCopy, version: u64) {
-    if crate::autosave_recovery::checked_version(app, copy, Some(version)).is_some() {
-        open_project(app, &copy.path, Default::default());
+    let claim = match texturecraft_engine::copy_claim::CopyClaim::take(std::path::Path::new(&copy.path)) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => {
+            app.toast(tr("The autosave copy is in use. Try again."), true);
+            app.recovery_failed(&copy.path);
+            return;
+        }
+        Err(error) => {
+            app.toast(trf("Could not read the autosave copy: {error}", &[("error", &error)]), true);
+            app.recovery_failed(&copy.path);
+            return;
+        }
+    };
+
+    if crate::autosave_recovery::checked_version(app, copy, Some(version)).is_some() && !app.start_recovery_load(&copy.path, claim) {
+        app.recovery_failed(&copy.path);
     }
 }
 

@@ -71,7 +71,8 @@ pub(crate) fn bar<'c>(app: &'c TextureCraftApp, out: &'c mut Option<BarOutput>) 
     let maps = maps_to_bake(app, &app.bakeable_sets());
     let bake_label = trf("Bake ({n})", &[("n", &maps)]);
     let percent = progress.map(|fraction| trf("{percent}%", &[("percent", &format!("{:.0}", fraction * 100.0))]));
-    let preview = app.session.bake_preview.as_ref().map(|preview| PreviewChoice {
+    // With live preview off the bake leaves the view alone, so there is nothing to pick
+    let preview = app.session.bake_preview.as_ref().filter(|preview| !preview.keeps_view).map(|preview| PreviewChoice {
         show: preview.show,
         // Finished maps of the set baking now can be pinned; the others are still neutral
         maps: preview.current_set().map(|set| set.order.iter().map(|&map| (map, set.baked.maps.contains_key(&map))).collect()).unwrap_or_default(),

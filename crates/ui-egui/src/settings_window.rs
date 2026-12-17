@@ -519,8 +519,10 @@ fn general_groups<'a>(prefs: &'a Prefs, shown: &'a GeneralShown) -> Vec<GroupSpe
 
     let (gpu_raytracing_enabled, gpu_raytracing_ticked) = gpu_raytracing_check(shown.gpu_raytracing_supported, prefs.gpu_raytracing);
     let baking = vec![
+        // The browser has no local cache directory to keep them in
         RowSpec::new(key::SAVE_PREPROCESSED, tr("Save preprocessed scene files"), RowKind::Bool(prefs.save_preprocessed_scene_files))
-            .tooltip(tr("The preprocessed scene file preference is saved for future use.")),
+            .visible(cfg!(not(target_arch = "wasm32")))
+            .tooltip(tr("Keeps the prepared high poly meshes in the local cache directory, so loading the same files again starts sooner.")),
         RowSpec::new(key::LIVE_PREVIEW_BAKING, tr("Enable live preview baking process"), RowKind::Bool(prefs.live_preview_baking)),
         RowSpec::new(key::GPU_RAYTRACING, tr("Enable GPU raytracing"), RowKind::Bool(gpu_raytracing_ticked))
             .enabled(gpu_raytracing_enabled)

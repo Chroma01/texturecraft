@@ -21,6 +21,7 @@ pub(crate) use live_preview::LivePreview;
 // PLAN: assumed `pub(crate) struct BakeStroke` in viewport-w10's bake_paint_tool.rs (decision 44: bake-w4 re-exports it)
 pub(crate) use bake_paint_tool::{BakePaintMap, BakePaintTool, BakeStroke};
 pub use bake_visualization_toggles::BakeVisualizationToggles;
+pub(crate) mod failed_maps_line;
 mod map_settings;
 mod map_thumbnails;
 mod mesh_map_bakers;
@@ -50,7 +51,7 @@ use egui::Ui;
 use serde::Serialize;
 use serde_json::{Value, json};
 use texturecraft_engine::Session;
-use texturecraft_engine::bake::settings_patch;
+use texturecraft_engine::bake::{BakeDistanceLimits, settings_patch};
 use texturecraft_engine::core::{BakeSettings, BakeSyncGroup, BakedMap, CageType};
 
 use crate::TextureCraftApp;
@@ -93,14 +94,14 @@ pub(super) struct Edits {
 }
 
 impl Edits {
-    fn new(ctx: egui::Context, selection: Option<RangeInclusive<usize>>, target: u64) -> Self {
+    fn new(ctx: egui::Context, session: &Session, selection: Option<RangeInclusive<usize>>, target: u64) -> Self {
         Edits {
             ctx,
             merges: Vec::new(),
             gesture: Gesture::default(),
             grey: None,
             selection,
-            explicit: BakeSettingEdits::default(),
+            explicit: BakeSettingEdits::new(session),
             prefix: String::new(),
             target,
         }
@@ -119,6 +120,11 @@ impl Edits {
     /// Whether the edits reach other texture sets than the active one
     pub(super) fn in_range(&self) -> bool {
         self.explicit.in_range()
+    }
+
+    /// How far the panel's distances may reach on the loaded mesh
+    pub(super) fn distance_limits(&self) -> BakeDistanceLimits {
+        self.explicit.distance_limits
     }
 
     /// Runs `body` with its fields placed under `prefix` in the settings patch
@@ -447,7 +453,7 @@ fn edit_settings(
     // Kept across body runs, so a rerun of the pass shows and extends what the first run edited
     let mut settings = before.clone();
     let target = draft_target(&app.session, selection.as_ref());
-    let mut edits = Edits::new(ui.ctx().clone(), selection.clone(), target);
+    let mut edits = Edits::new(ui.ctx().clone(), &app.session, selection.clone(), target);
     let mut reset: Option<Value> = None;
 
     let mut panel = Panel::new(title);
@@ -465,7 +471,7 @@ fn edit_settings(
     }
 
     let mut patch = settings_patch(&before, &settings);
-    let explicit = std::mem::take(&mut edits.explicit);
+    let Edits { explicit, merges, gesture, .. } = edits;
     let (position_one_axis, output_size_linked) = (explicit.position_one_axis, explicit.output_size_linked);
     explicit.apply(&mut patch);
     if let (Some(fields), Some(Value::Object(reset))) = (patch.as_object_mut(), reset) {
@@ -473,7 +479,7 @@ fn edit_settings(
     }
 
     // A reset or a key press has no value step: it opens its own undo step
-    let merge = !edits.merges.is_empty() && edits.merges.iter().all(|merge| *merge);
+    let merge = !merges.is_empty() && merges.iter().all(|merge| *merge);
     let mut params = json!({ "patch": patch, "merge": merge });
     if let Some(one_axis) = position_one_axis {
         params["positionOneAxis"] = json!(one_axis);
@@ -482,7 +488,7 @@ fn edit_settings(
         params["outputSizeLinked"] = json!(linked);
     }
     run_settings(app, selection.as_ref(), sync_group, params);
-    edits.gesture
+    gesture
 }
 
 /// Runs `bake.settings` with `params`: a Shift range edits exactly its sets, overriding the panel's sync group, which

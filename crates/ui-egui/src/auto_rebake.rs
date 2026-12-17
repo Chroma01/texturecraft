@@ -28,7 +28,18 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
         app.auto_rebake = AutoRebake { project: app.session.project_id, ..AutoRebake::default() };
     }
 
-    if app.ui.mode != state::Mode::Baking {
+    #[cfg(not(target_arch = "wasm32"))]
+    let loading = app.loading();
+    #[cfg(target_arch = "wasm32")]
+    let loading = false;
+
+    // A clean Quit can wait for a save with neither exit dialog open
+    #[cfg(not(target_arch = "wasm32"))]
+    let quitting_after_save = app.close_waiting_for_save();
+    #[cfg(target_arch = "wasm32")]
+    let quitting_after_save = false;
+
+    if app.ui.mode != state::Mode::Baking || loading || quitting_after_save || crate::bake_running::exit_pending(app) {
         app.auto_rebake.pending = None;
         return;
     }
@@ -78,6 +89,14 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
 }
 
+/// Stop a running rebake without asking, before quitting or replacing the project; it starts again when due, like one never tried
+pub(crate) fn stop(app: &mut TextureCraftApp) {
+    let Some(rebake) = app.bake.as_ref().and_then(|job| job.rebake) else { return };
+
+    app.cancel_bake_for_leaving();
+    app.auto_rebake.tried.retain(|tried| *tried != rebake);
+}
+
 /// Rebake only the map of `rebake`'s texture set in the background, shown in the Baking Log like any bake
 fn start(app: &mut TextureCraftApp, rebake: Due) {
     let (set, map, ..) = rebake;
@@ -88,7 +107,7 @@ fn start(app: &mut TextureCraftApp, rebake: Due) {
 
     // The progress footer names the maps this rebake makes, not every checked map of the set
     let maps = app.session.auto_rebake_maps(set, map);
-    app.session.bake_preview_begin(vec![(set, maps.clone())]);
+    app.session.bake_preview_begin_with(vec![(set, maps.clone())], !app.ui.prefs.live_preview_baking);
     app.session.begin_map_bake_log(&[set], &maps);
     app.bake_report = bake_report::BakeReport { auto_rebake: true, ..bake_report::BakeReport::started(app.last_time) };
     app.bake = Some(BakeJob { queue: vec![set], current: None, total: 1, mesh_id: app.session.mesh_id, only: None, rebake: Some(rebake) });

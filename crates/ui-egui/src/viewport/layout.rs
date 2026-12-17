@@ -46,6 +46,7 @@ pub(crate) fn central(app: &mut TextureCraftApp, ui: &mut Ui, chrome_hidden: boo
             }
         });
     app.ui.bake_paint_brush.on = bake_painting;
+    app.ui.bake_visualization.follow_bake_painting(bake_painting);
 
     app.shader_compile = crate::shader_compile_notice::current(app);
     if let Some(notice) = app.shader_compile {
@@ -101,8 +102,8 @@ pub(crate) fn central(app: &mut TextureCraftApp, ui: &mut Ui, chrome_hidden: boo
     let mut sync = PendingSync::new(ui.ctx(), app);
     let full = ui.available_rect_before_wrap();
 
-    // Skew painting needs the 2D view alongside the 3D Bake preview
-    let layout = if mode == Mode::Painting || bake_painting { app.ui.layout } else { ViewLayout::Only3D };
+    // Baking keeps the chosen layout (skew painting needs the 2D view beside the 3D one); Rendering shows the 3D view only
+    let layout = if mode == Mode::Rendering { ViewLayout::Only3D } else { app.ui.layout };
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(gpu) = app.gpu.as_mut() {
         gpu.view_layout = layout;
@@ -122,7 +123,10 @@ pub(crate) fn central(app: &mut TextureCraftApp, ui: &mut Ui, chrome_hidden: boo
     });
 
     sync.finish(app);
-    if let Some(notice) = crate::shader_compile_notice::placed(app) {
+    // In Baking the notice is a member of the bake pane's furniture, above the bake bar (`furniture::bake_pane`)
+    if mode != Mode::Baking
+        && let Some(notice) = crate::shader_compile_notice::placed(app)
+    {
         in_room(ui, full, |ui| {
             let slots = ViewFurniture::new(vec![Slot::new(SlotEdge::Bottom, SlotAlign::Centre, 0)]).spaced(ui);
             arrange(ui, &slots, &mut [notice]);

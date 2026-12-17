@@ -18,6 +18,15 @@ const MAX_SECONDARY_RAYS: u32 = 256;
 /// Smallest distance, radius or divisor a slider offers: the bake settings command's lower limit
 const SHORTEST_DISTANCE: f32 = 0.00001;
 
+/// Largest Min Occluder Distance a slider offers (the bake settings command's limit)
+const MAX_MIN_OCCLUDER_DISTANCE: f32 = 1.0;
+
+/// Widest ray spread a slider offers, in degrees: a hemisphere
+const MAX_SPREAD_DEGREES: f32 = 180.0;
+
+/// Mesh curvature's value bounds a slider offers, plus or minus (the bake settings command's limit)
+const CURVATURE_VALUE_BOUND: f32 = 10.0;
+
 /// Whether `map` has parameters (and so a Restore Defaults)
 pub(super) fn has_parameters(map: BakedMap) -> bool {
     !matches!(map, BakedMap::Normal | BakedMap::WorldNormal | BakedMap::Opacity)
@@ -88,14 +97,15 @@ fn id(ui: &mut Ui, edits: &mut Edits, settings: &mut IdSettings) {
 }
 
 fn rays(ui: &mut Ui, edits: &mut Edits, settings: &mut RaySettings) {
+    let limits = edits.distance_limits();
     edits.integer(ui, "rays.rays", tr("Secondary Rays"), &mut settings.rays, 1..=MAX_SECONDARY_RAYS);
-    edits.number(ui, "rays.min_distance", tr("Min Occluder Distance"), &mut settings.min_distance, SHORTEST_DISTANCE..=1.0, 5);
+    edits.number(ui, "rays.min_distance", tr("Min Occluder Distance"), &mut settings.min_distance, SHORTEST_DISTANCE..=MAX_MIN_OCCLUDER_DISTANCE, 5);
     edits.number(
         ui,
         "rays.max_distance",
         tr("Max Occluder Distance"),
         &mut settings.max_distance,
-        SHORTEST_DISTANCE..=if settings.relative_to_bounding_box { 1.0 } else { 10.0 },
+        SHORTEST_DISTANCE..=limits.occluder(settings.relative_to_bounding_box),
         5,
     );
     // Over a range each set keeps its own distance where it fits
@@ -103,9 +113,9 @@ fn rays(ui: &mut Ui, edits: &mut Edits, settings: &mut RaySettings) {
         && settings.relative_to_bounding_box
         && !edits.in_range()
     {
-        settings.max_distance = settings.max_distance.min(1.0);
+        settings.max_distance = settings.max_distance.min(limits.occluder(true));
     }
-    edits.number(ui, "rays.spread", tr("Spread Angle"), &mut settings.spread, 0.0..=180.0, 0);
+    edits.number(ui, "rays.spread", tr("Spread Angle"), &mut settings.spread, 0.0..=MAX_SPREAD_DEGREES, 0);
     edits.choice(
         ui,
         "rays.distribution",
@@ -170,28 +180,23 @@ fn curvature(ui: &mut Ui, edits: &mut Edits, settings: &mut CurvatureSettings) {
         }
         CurvatureMethod::Mesh => {
             let mesh = &mut settings.mesh;
+            let limits = edits.distance_limits();
             edits.integer(ui, "mesh.rays", tr("Secondary Rays"), &mut mesh.rays, 1..=MAX_SECONDARY_RAYS);
             edits.number(
                 ui,
                 "mesh.sampling_radius",
                 tr("Sampling Radius"),
                 &mut mesh.sampling_radius,
-                SHORTEST_DISTANCE..=if mesh.relative_to_bounding_box { 10.0 } else { 1.0 },
+                SHORTEST_DISTANCE..=limits.sampling_radius(mesh.relative_to_bounding_box),
                 5,
             );
-            // Over a range each set keeps its own radius where it fits
-            if edits.check(ui, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box)
-                && !mesh.relative_to_bounding_box
-                && !edits.in_range()
-            {
-                mesh.sampling_radius = mesh.sampling_radius.min(1.0);
-            }
+            edits.check(ui, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box);
             occlusion(ui, edits, "mesh.self_intersection", tr("Self Intersection"), &mut mesh.self_intersection);
             edits.check(ui, "mesh.auto_tonemapping", tr("Auto Tonemapping (per UV Tile)"), &mut mesh.auto_tonemapping);
             let manual_bounds = !mesh.auto_tonemapping;
             edits.dependent(ui, manual_bounds, tr("Value bounds"), |edits, ui| {
-                edits.number(ui, "mesh.value_min", tr("Value Bounds Min"), &mut mesh.value_min, -10.0..=10.0, 2);
-                edits.number(ui, "mesh.value_max", tr("Value Bounds Max"), &mut mesh.value_max, -10.0..=10.0, 2);
+                edits.number(ui, "mesh.value_min", tr("Value Bounds Min"), &mut mesh.value_min, -CURVATURE_VALUE_BOUND..=CURVATURE_VALUE_BOUND, 2);
+                edits.number(ui, "mesh.value_max", tr("Value Bounds Max"), &mut mesh.value_max, -CURVATURE_VALUE_BOUND..=CURVATURE_VALUE_BOUND, 2);
             });
         }
     }

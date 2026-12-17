@@ -49,6 +49,7 @@ pub(crate) fn paint_bar(app: &mut TextureCraftApp, ui: &mut Ui) {
     let mode = app.ui.mode;
     Bar::new(tr("Tools"), BarKind::Options).trailing(move |ui: &mut Ui, _: &mut BodyCx<'_>| mode_buttons(ui, mode)).show(ui, |ui, _| {
         if mode != Mode::Painting {
+            other_mode_bar(app, ui, mode);
             return;
         }
 
@@ -67,6 +68,19 @@ pub(crate) fn paint_bar(app: &mut TextureCraftApp, ui: &mut Ui) {
     });
 }
 
+/// Baking's and Rendering's bar: the layout, projection and rotation menus, the layout greyed in Rendering, which shows
+/// the 3D view only
+fn other_mode_bar(app: &mut TextureCraftApp, ui: &mut Ui, mode: Mode) {
+    if !app.session.project_open {
+        return;
+    }
+
+    let layout_off = (mode == Mode::Rendering).then_some(tr("Rendering mode shows the 3D view only"));
+    layout_menu(app, ui, layout_off);
+    projection_menu(app, ui, true);
+    rotation_menu(app, ui, true);
+}
+
 /// Bake, Painting and Rendering, in reading order; each runs its mode command, which also greys it without a project
 fn mode_buttons(ui: &mut Ui, current: Mode) {
     for (mode, icon, command) in
@@ -80,7 +94,7 @@ fn mode_buttons(ui: &mut Ui, current: Mode) {
 fn view_buttons(app: &mut TextureCraftApp, ui: &mut Ui) {
     // Only the layout works without a project: the others act on it
     let project_open = app.session.project_open;
-    layout_menu(app, ui);
+    layout_menu(app, ui, None);
     projection_menu(app, ui, project_open);
     rotation_menu(app, ui, project_open);
     Divider::vertical().show(ui);
@@ -99,22 +113,27 @@ fn view_buttons(app: &mut TextureCraftApp, ui: &mut Ui) {
 }
 
 /// A view button that picks one of its menu's rows: it shows the current row's icon and reads as a combo box named by
-/// that row
-fn choice_button(ui: &mut Ui, id_salt: &str, icon: &'static str, current: &'static str, enabled: bool) -> egui::Response {
+/// that row. `off` greys it and says why on hover.
+fn choice_button(ui: &mut Ui, id_salt: &str, icon: &'static str, current: &'static str, enabled: bool, off: Option<&'static str>) -> egui::Response {
+    let tooltip = match off {
+        Some(why) => TooltipSpec::new(current).disabled_text(why),
+        None => TooltipSpec::new(current),
+    };
     IconButton::new(IconId::new(icon))
         .label(current)
-        .tooltip(TooltipSpec::new(current))
+        .tooltip(tooltip)
         .popup(PopupKind::Menu)
         .popup_mark(PopupMark::Menu)
         .choice(current)
-        .enabled(enabled)
+        .enabled(enabled && off.is_none())
         .id_salt(id_salt)
         .show(ui)
         .response
 }
 
-/// The 3D/2D, 3D-only and 2D-only layouts and the swap; the rows run the layout commands, which carry their shortcuts
-fn layout_menu(app: &mut TextureCraftApp, ui: &mut Ui) {
+/// The 3D/2D, 3D-only and 2D-only layouts and the swap; the rows run the layout commands, which carry their shortcuts.
+/// `off` greys it, with the reason.
+fn layout_menu(app: &mut TextureCraftApp, ui: &mut Ui, off: Option<&'static str>) {
     const LAYOUTS: [(ViewLayout, &str, &str, &str); 3] = [
         (ViewLayout::Split, "split_vertical", n_("3D/2D views"), "ui.layout.split"),
         (ViewLayout::Only3D, "sphere", n_("3D view only"), "ui.layout.3d"),
@@ -123,7 +142,7 @@ fn layout_menu(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     let current = app.ui.layout;
     let (_, icon, label, _) = LAYOUTS.iter().copied().find(|(layout, ..)| *layout == current).unwrap_or(LAYOUTS[0]);
-    let button = choice_button(ui, "view_layout", icon, tr(label), true);
+    let button = choice_button(ui, "view_layout", icon, tr(label), true, off);
     Menu::new(tr("View layout")).opened_by(&button, Trigger::Press).show(ui, |ui, _| {
         for (layout, icon, _, command) in LAYOUTS {
             MenuItem::command(command).icon(IconId::new(icon)).check(current == layout).id_salt(command).show(ui);
@@ -137,7 +156,7 @@ fn projection_menu(app: &mut TextureCraftApp, ui: &mut Ui, enabled: bool) {
     let projections = [(false, "perspective_crop", tr("Perspective")), (true, "cube", tr("Orthographic"))];
     let ortho = app.session.camera.ortho;
     let (_, icon, label) = projections.iter().copied().find(|(choice, ..)| *choice == ortho).unwrap_or(projections[0]);
-    let button = choice_button(ui, "view_projection", icon, label, enabled);
+    let button = choice_button(ui, "view_projection", icon, label, enabled, None);
     let mut chosen = None;
     Menu::new(tr("Projection")).opened_by(&button, Trigger::Press).show(ui, |ui, _| {
         for (choice, icon, label) in projections {
@@ -162,7 +181,7 @@ fn rotation_menu(app: &mut TextureCraftApp, ui: &mut Ui, enabled: bool) {
 
     let free = app.session.camera.free;
     let (_, icon, label, _) = MODES.iter().copied().find(|(choice, ..)| *choice == free).unwrap_or(MODES[0]);
-    let button = choice_button(ui, "view_rotation", icon, tr(label), enabled);
+    let button = choice_button(ui, "view_rotation", icon, tr(label), enabled, None);
     Menu::new(tr("Camera rotation")).opened_by(&button, Trigger::Press).show(ui, |ui, _| {
         for (choice, icon, _, command) in MODES {
             MenuItem::command(command).icon(IconId::new(icon)).check(free == choice).id_salt(command).show(ui);
