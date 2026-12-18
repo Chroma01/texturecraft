@@ -45,6 +45,10 @@ pub(super) fn read_inner(bytes: &[u8], usage: MeshUse, budget: impl FnOnce() -> 
     }
     let extra_uv_budget = if scene.meshes.iter().any(|mesh| mesh.uv_sets.len() > 1) { budget() } else { 0 };
     let mut raw = RawMesh { extra_uv_budget, normals: Some(Vec::new()), warnings: scene.warnings.clone(), ..RawMesh::default() };
+    if let MeshUse::Reopen(cap) = usage {
+        raw.extra_uv_budget = extra_uv_budget.min(cap);
+        raw.opening_project = true;
+    }
     let mut attrs = Attrs::default();
     let mut stack: Vec<(usize, Mat4, usize)> = scene.roots.iter().rev().map(|&r| (r, Mat4::IDENTITY, 0)).collect();
     let mut visits = 0usize;
@@ -94,7 +98,7 @@ pub(super) fn read_inner(bytes: &[u8], usage: MeshUse, budget: impl FnOnce() -> 
         (true, true) => raw.warnings.push("some primitives have no UVs; the whole mesh was unwrapped automatically".into()),
         (false, true) => {}
     }
-    raw.warnings.extend(super::gltf_uv_limit_warning(raw.extra_uvs.len() + 1));
+    raw.warnings.extend(super::gltf_uv_limit_warning(raw.extra_uvs_seen + 1));
     if attrs.invalid_extra_uv {
         raw.warnings.push("invalid coordinates in additional UV sets were replaced with 0".into());
     }
@@ -104,31 +108,42 @@ pub(super) fn read_inner(bytes: &[u8], usage: MeshUse, budget: impl FnOnce() -> 
 }
 
 // Every extra set covers the flattened mesh, including instances without that set
-fn check_capacity(count: usize, needed: usize, budget: u64) -> Result<usize> {
-    let limit = (budget / size_of::<Vec2>() as u64 / count as u64).min((isize::MAX as usize / size_of::<Vec2>()) as u64) as usize;
+fn check_capacity(count: usize, needed: usize, budget: u64, opening_project: bool) -> Result<Option<usize>> {
+    let affordable = budget / size_of::<Vec2>() as u64 / count as u64;
+    if opening_project && needed as u64 > affordable {
+        return Ok(None);
+    }
+
+    let limit = affordable.min((isize::MAX as usize / size_of::<Vec2>()) as u64) as usize;
     if needed > limit {
         return Err(FormatError::TooLarge(format!("additional glTF UV sets exceed the file work memory budget of {budget} bytes")));
     }
 
-    Ok(limit)
+    Ok(Some(limit))
 }
 
 // Both layout builders retain the originals while allocating up to one new vertex per corner
-pub(super) fn check_remap(mesh: &texturecraft_geom::Mesh, budget: u64) -> Result<()> {
-    if let Some(old) = mesh.extra_uvs.iter().map(Vec::capacity).max() {
-        check_capacity(mesh.extra_uvs.len(), old.saturating_add(mesh.indices.len()), budget)?;
+pub(super) fn check_remap(mesh: &mut texturecraft_geom::Mesh, budget: u64, opening_project: bool) -> Result<()> {
+    if let Some(old) = mesh.extra_uvs.iter().map(Vec::capacity).max()
+        && check_capacity(mesh.extra_uvs.len(), old.saturating_add(mesh.indices.len()), budget, opening_project)?.is_none()
+    {
+        mesh.extra_uvs.clear();
     }
 
     Ok(())
 }
 
-fn reserve_sets(sets: &mut Vec<Vec<Vec2>>, count: usize, needed: usize, budget: u64) -> Result<()> {
+fn reserve_sets(sets: &mut Vec<Vec<Vec2>>, count: usize, needed: usize, budget: u64, opening_project: bool) -> Result<()> {
     let capacity = sets.first().map_or(0, Vec::capacity);
     if sets.len() == count && needed <= capacity {
         return Ok(());
     }
 
-    let limit = check_capacity(count, needed, budget)?;
+    let Some(limit) = check_capacity(count, needed, budget, opening_project)? else {
+        sets.clear();
+        return Ok(());
+    };
+
     let target = if needed > capacity { capacity.saturating_mul(2).max(needed) } else { capacity }.min(limit);
     sets.resize_with(count, Vec::new);
     for set in sets {
@@ -204,20 +219,23 @@ fn add_part(
 
     // Every TEXCOORD_n uses the same corner index. Pad earlier instances when a later
     // mesh introduces another set, just as the reader pads primitives in one mesh
-    let extra_count = raw.extra_uvs.len().max(mesh.uv_sets.len().saturating_sub(1));
+    // Once the budget drops the arrays, don't recreate them with zeros for earlier instances
+    let omitted = raw.extra_uvs_seen > 0 && raw.extra_uvs.is_empty();
+    raw.extra_uvs_seen = raw.extra_uvs_seen.max(mesh.uv_sets.len().saturating_sub(1));
+    let extra_count = raw.extra_uvs_seen;
 
     // With normals only distinct remapped vertices need storage
     let needed = raw.positions.len().saturating_add(if has_normals { 1 } else { tris.len() * 3 });
     check_vertices(needed)?;
-    if extra_count > 0 {
-        reserve_sets(&mut raw.extra_uvs, extra_count, needed, raw.extra_uv_budget)?;
+    if extra_count > 0 && !omitted {
+        reserve_sets(&mut raw.extra_uvs, extra_count, needed, raw.extra_uv_budget, raw.opening_project)?;
         for set in &mut raw.extra_uvs {
             set.resize(raw.positions.len(), Vec2::ZERO);
         }
     }
     let mut push_uv = |index: u32| -> Result<()> {
         if raw.extra_uvs.first().is_some_and(|set| set.len() == set.capacity()) {
-            reserve_sets(&mut raw.extra_uvs, extra_count, attrs.uvs.len() + 1, raw.extra_uv_budget)?;
+            reserve_sets(&mut raw.extra_uvs, extra_count, attrs.uvs.len() + 1, raw.extra_uv_budget, raw.opening_project)?;
         }
         let read = |set: usize| mesh.uv_sets.get(set).and_then(|uvs| uvs.get(index as usize)).copied().map(Vec2::from).unwrap_or_default();
         attrs.uvs.push(read(0));

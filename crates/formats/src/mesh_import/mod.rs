@@ -141,6 +141,8 @@ pub(crate) struct RawMesh {
     pub uvs: Option<Vec<Vec2>>,
     pub extra_uvs: Vec<Vec<Vec2>>,
     extra_uv_budget: u64,
+    extra_uvs_seen: usize,
+    opening_project: bool,
     /// Per-vertex linear RGBA colors for every vertex, or None.
     pub colors: Option<Vec<Vec4>>,
     /// Triangles (vertex indices) per (material, part name); an empty part is unnamed.
@@ -316,11 +318,20 @@ pub fn import_mesh_bytes_with_layout(file_name: &str, bytes: &[u8], corner_uvs: 
     finish_with_layout(read(file_name, bytes, MeshUse::Project)?, MeshUvSource::Saved(corner_uvs))
 }
 
-/// Read validated geometry for project open and mesh replacement, which keep the project's cameras
-/// and do not need the import dialog's UV coverage report.
+/// Read validated geometry for mesh replacement without the import dialog's UV coverage report.
 pub fn import_mesh_geometry(file_name: &str, bytes: &[u8], uv_source: MeshUvSource<'_>) -> Result<Mesh> {
     let (mesh, _, _) = complete_mesh(read(file_name, bytes, MeshUse::Project)?, uv_source)?;
     Ok(mesh)
+}
+
+/// Open an embedded mesh and report how many secondary UV sets did not fit in memory.
+/// The caller can further cap the file work allowance for those sets alone.
+pub fn reopen_mesh_geometry(file_name: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>, max_extra_uv_bytes: u64) -> Result<(Mesh, usize)> {
+    let raw = read(file_name, bytes, MeshUse::Reopen(max_extra_uv_bytes))?;
+    let seen = raw.extra_uvs_seen;
+    let (mesh, _, _) = complete_mesh(raw, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved))?;
+    let omitted = seen.saturating_sub(mesh.extra_uvs.len());
+    Ok((mesh, omitted))
 }
 
 /// The UV of every triangle corner, in index order: a layout that [`import_mesh_bytes_with_layout`]
@@ -440,6 +451,7 @@ fn decode_base_color(bytes: &[u8], budget: &mut u64) -> Result<(u32, u32, Vec<[u
 
 enum MeshUse {
     Project,
+    Reopen(u64),
     Bake,
 }
 
@@ -552,11 +564,12 @@ fn finish_with_layout(mut raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<I
 
 fn complete_mesh(raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec<String>, bool)> {
     let budget = raw.extra_uv_budget;
+    let opening_project = raw.opening_project;
     let (mut mesh, mut warnings, uvs) = geometry(raw)?;
     let uvs_generated = match (uv_source, uvs) {
         (MeshUvSource::Saved(layout), authored_uvs) => {
             drop(authored_uvs);
-            gltf::check_remap(&mesh, budget)?;
+            gltf::check_remap(&mut mesh, budget, opening_project)?;
             apply_corner_uvs(&mut mesh, layout)?;
             true
         }
@@ -571,7 +584,7 @@ fn complete_mesh(raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec
         }
         (source, authored_uvs) => {
             drop(authored_uvs);
-            gltf::check_remap(&mesh, budget)?;
+            gltf::check_remap(&mut mesh, budget, opening_project)?;
             let charts = auto_unwrap(&mut mesh, UNWRAP_PADDING, UNWRAP_RESOLUTION)?;
             let reason = if matches!(source, MeshUvSource::Rebuild) { "rebuild UVs was selected" } else { "the mesh has no UVs" };
             warnings.push(format!("{reason}; generated an automatic unwrap with {charts} charts"));

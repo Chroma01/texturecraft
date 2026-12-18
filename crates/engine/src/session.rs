@@ -605,6 +605,8 @@ pub struct Session {
     pub bvh: Arc<Bvh>,
     /// Original mesh file (saved inside the project); None for built-in meshes.
     pub mesh_source: Option<(String, Arc<Vec<u8>>)>,
+    /// Additional layouts omitted on project open because they exceeded the file work budget
+    pub(crate) omitted_uv_sets: usize,
     pub caches: Vec<SetCache>,
     pub(crate) undo: VecDeque<(String, Document)>,
     pub(crate) redo: Vec<(String, Document)>,
@@ -736,6 +738,7 @@ impl Session {
             mesh,
             bvh: Arc::new(bvh),
             mesh_source: mesh_source.map(|(extension, bytes)| (extension, Arc::new(bytes))),
+            omitted_uv_sets: 0,
             caches,
             undo: VecDeque::new(),
             redo: Vec::new(),

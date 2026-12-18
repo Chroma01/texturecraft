@@ -382,6 +382,9 @@ Settings > General > Recent Projects limit controls the retained history (defaul
 For glTF and GLB, `session.inspect` reports `mesh.uvSetLimitReached` when a primitive
 reaches the reader's limit of eight UV sets. The source may have more sets than the reader
 returned. `mesh.uvSets` counts the layouts available on the project's source mesh.
+On project open, `mesh.omittedUvSets` counts additional decoded layouts that exceeded
+the file work memory budget. TextureCraft logs a warning, keeps the working layout and
+preserves the original mesh bytes. Reopen with more memory to load those layouts.
 
 Example session:
 

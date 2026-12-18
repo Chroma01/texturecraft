@@ -283,6 +283,24 @@ fn extra_uv_budget_includes_the_second_layout_during_reopen_and_rebuild() {
 }
 
 #[test]
+fn extra_uv_budget_on_reopen_does_not_hide_invalid_mesh_or_layout_data() {
+    let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+    scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    let reference = import_mesh_geometry("test.gltf", &bytes, MeshUvSource::FromFile).unwrap();
+
+    let (reopened, omitted) = reopen_mesh_geometry("test.gltf", &bytes, None, 0).unwrap();
+    assert_eq!(omitted, 1);
+    assert!(reopened.same_paint_geometry(&reference));
+    assert!(reopen_mesh_geometry("test.gltf", &bytes, Some(&[Vec2::ZERO]), 0).is_err());
+    assert!(reopen_mesh_geometry("test.gltf", &bytes[..bytes.len() / 2], None, 0).is_err());
+
+    scene["nodes"][0]["scale"] = serde_json::json!([0, 0, 0]);
+    let degenerate = serde_json::to_vec(&scene).unwrap();
+    assert!(reopen_mesh_geometry("test.gltf", &degenerate, None, 0).is_err());
+}
+
+#[test]
 fn gltf_mixed_primitive_uvs_warn_and_unwrap_the_whole_mesh() {
     let mut json: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
     let primitives = json["meshes"][0]["primitives"].as_array_mut().unwrap();

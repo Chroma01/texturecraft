@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use texturecraft_core::{NormalFormat, PROJECT_EXT};
 use texturecraft_core::{Project, TextureSet};
 use texturecraft_formats::PlannedFile;
+#[cfg(not(target_arch = "wasm32"))]
 use texturecraft_formats::mesh_import::{MeshUvSource, import_mesh_geometry};
 use texturecraft_formats::{ExportInput, ExportOptions, ExportedFile, FileFormat, MapOverride, MapPreview, Padding, ProjectFile};
-use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::{Mesh, UvGBuffer, primitives};
 use web_time::Instant;
 
@@ -152,14 +152,10 @@ fn leaf_of(name: &str) -> String {
     std::path::Path::new(name).file_name().and_then(|e| e.to_str()).unwrap_or_default().to_string()
 }
 
-/// Read the project's stored mesh `bytes` (extension `ext`) under the name it was imported
-/// with, so its unnamed parts keep their names (and the geometry masks that use them). A saved
-/// UV layout replaces the file's UVs and the automatic unwrap.
-fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>) -> Result<Mesh> {
+/// Keep the imported name for unnamed parts and the geometry masks that use them.
+fn stored_mesh_name(project: &Project, ext: &str) -> String {
     let stem = std::path::Path::new(&project.mesh_file).file_stem().and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty()).unwrap_or("mesh");
-    let file_name = format!("{stem}.{ext}");
-
-    import_mesh_geometry(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
+    format!("{stem}.{ext}")
 }
 
 /// Exporters read just the working UVs. Borrow unchanged geometry and copy only when
@@ -268,7 +264,7 @@ impl Session {
     pub(crate) fn uv_set_limit_warning(&self) -> Option<String> {
         let (ext, _) = self.mesh_source.as_ref()?;
         if ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("gltf") {
-            texturecraft_formats::mesh_import::gltf_uv_limit_warning(self.source.uv_set_count())
+            texturecraft_formats::mesh_import::gltf_uv_limit_warning(self.source.uv_set_count() + self.omitted_uv_sets)
         } else {
             None
         }
@@ -317,12 +313,19 @@ impl Session {
     }
 
     pub fn from_project_file(project_file: ProjectFile) -> Result<Session> {
+        Self::from_project_file_with_uv_budget(project_file, u64::MAX)
+    }
+
+    fn from_project_file_with_uv_budget(project_file: ProjectFile, max_extra_uv_bytes: u64) -> Result<Session> {
         let start = Instant::now();
         project_file.validate_mesh_uvs().map_err(fe)?;
 
-        let mesh = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
-            (_, Some(id)) => primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?,
-            (Some((ext, bytes)), None) => read_stored_mesh(&project_file.project, ext, bytes, project_file.mesh_uvs.as_deref())?,
+        let (mesh, omitted_uv_sets) = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
+            (_, Some(id)) => (primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?, 0),
+            (Some((ext, bytes)), None) => {
+                let name = stored_mesh_name(&project_file.project, ext);
+                texturecraft_formats::mesh_import::reopen_mesh_geometry(&name, bytes, project_file.mesh_uvs.as_deref(), max_extra_uv_bytes).map_err(fe)?
+            }
             (None, None) => return Err(EngineError::Other("the project has no mesh".into())),
         };
 
@@ -356,6 +359,10 @@ impl Session {
         session.sync_images();
         session.load_bake_meshes(project_file.high_poly, project_file.cage);
         session.load_bake_paint(project_file.bake_paint);
+        session.omitted_uv_sets = omitted_uv_sets;
+        if omitted_uv_sets > 0 {
+            session.log.warn("Importer", "Additional glTF UV sets exceeded the file work memory budget. Only the working UV layout was loaded. The embedded mesh still contains the other layouts.");
+        }
         session.log.warnings("Importer", session.uv_set_limit_warning());
         session.log.performance(format!(
             "CPU project setup: mesh {} ms, UV and mesh indexes {} ms, resources {} ms ({} texture sets)",
@@ -951,7 +958,8 @@ impl Session {
             None => match &self.mesh_source {
                 Some((ext, bytes)) => {
                     let layout = self.saved_uv_source().map(|source| texturecraft_formats::mesh_import::corner_uvs(source));
-                    let mesh = read_stored_mesh(&self.doc.project, ext, bytes, layout.as_deref())?;
+                    let name = stored_mesh_name(&self.doc.project, ext);
+                    let mesh = import_mesh_geometry(&name, bytes, layout.as_deref().map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)?;
                     (mesh, None, Vec::new(), self.doc.project.mesh_file.clone())
                 }
                 None => return Err(bad("file.reimportMesh", "built-in meshes can't be reimported; give `path`")),
@@ -1593,6 +1601,7 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use texturecraft_geom::glam::Vec2;
 
     #[test]
     fn reimporting_an_identical_mesh_keeps_world_strokes_for_resize() {
@@ -2157,6 +2166,39 @@ f 1/1 2/2 3/3
             assert_eq!(s.source.extra_uvs[0], s.source.uvs);
             assert!(s.mesh.extra_uvs.is_empty());
             assert_eq!(crate::inspect::session(s)["mesh"]["uvSets"], 2);
+        }
+    }
+
+    #[test]
+    fn extra_uv_sets_over_budget_leave_the_saved_layout_and_stroke_replay_intact() {
+        let glb = unnamed_quad_glb(true);
+        let mut session = Session::from_mesh_bytes_with_uvs("quad.glb", &glb, 128, "quad", None, true).unwrap();
+        assert_ne!(session.source.uvs, session.source.extra_uvs[0]);
+        crate::execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+        let viewport = Vec2::splat(500.0);
+        session.stroke_points(&[viewport * 0.5], viewport).unwrap();
+        let bytes = session.to_project_bytes().unwrap();
+        let saved = texturecraft_formats::load_project_bytes(&bytes).unwrap();
+        assert!(saved.stroke_replay.is_some());
+        assert!(!saved.pixels.layers.is_empty());
+
+        // The flat-shaded quad has one vertex per corner. The first budget admits
+        // that array but cannot also fit its remap onto the saved layout
+        let first_copy = (session.source.indices.len() * size_of::<Vec2>()) as u64;
+        for budget in [first_copy, 0] {
+            let mut reopened = Session::from_project_file_with_uv_budget(saved.clone(), budget).unwrap();
+
+            assert!(reopened.source.same_paint_geometry(&session.source));
+            assert_eq!(reopened.texture_set_of_material(0), session.texture_set_of_material(0));
+            assert!(reopened.source.extra_uvs.is_empty());
+            assert_eq!(crate::inspect::session(&reopened)["mesh"]["omittedUvSets"], 1);
+            assert!(reopened.log.iter().any(|entry| entry.message.contains("UV sets") && entry.message.contains("memory budget")));
+            assert!(reopened.project_file().stroke_replay.is_some());
+
+            let recovered = Session::from_project_bytes(&reopened.to_project_bytes().unwrap()).unwrap();
+            assert_eq!(recovered.source.extra_uvs, session.source.extra_uvs);
+            crate::execute(&mut reopened, "textureSet.resolution", &json!({"resolution": 256})).unwrap();
+            assert!(reopened.log.iter().any(|entry| entry.message.contains("Replayed 1 recorded paint strokes")));
         }
     }
 
