@@ -557,7 +557,11 @@ fn open_pick_list(h: &mut Harness<'_, TextureCraftApp>) {
     h.event(key(true));
     h.hover_at(middle);
     h.run_steps(1);
-    click(h, middle);
+    // The pointer stays over the view through the click, as a hand's does: `click` takes it out of the window after the
+    // release, and an armed eyedropper whose pointer leaves every window starts a screen capture
+    h.drag_at(middle);
+    h.event(egui::Event::PointerButton { pos: middle, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
     h.event(key(false));
     h.run_steps(SETTLE_FRAMES);
     assert!(pick_list_open(h), "the list is open");

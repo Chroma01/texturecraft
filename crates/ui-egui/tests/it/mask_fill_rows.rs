@@ -49,19 +49,33 @@ fn click(harness: &mut Harness<'_, TextureCraftApp>, role: Role, label: &str) {
     harness.run_steps(SETTLE_FRAMES);
 }
 
-/// A drag as a mouse sends it: press, hold still a frame, then small moves one per frame until released; `watch` looks at the app after each move
+/// A drag as a mouse sends it: press, hold still a frame, then small moves one per frame until released; `watch` looks at the app after each move.
+/// The test window has no system pointer, and the put-back a running Move on model hold asks for (`CursorPosition`) reaches no window here, so the drag acts as a desktop's pointer: while the hold runs it is back at the press point after each frame and reports that as a move in the next frame (X11), the hand's next move read from there (Windows folds the put-back into it); the raw motion goes with every move (a locked pointer reports only that)
 fn mouse_drag_watching(harness: &mut Harness<'_, TextureCraftApp>, from: Pos2, to: Pos2, mut watch: impl FnMut(&Harness<'_, TextureCraftApp>)) {
     let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     harness.event(Event::PointerMoved(from));
     harness.run_steps(1);
     harness.event(button(from, true));
     harness.run_steps(DRAG_STEP_FRAMES);
+    let (mut pointer, mut hand, mut put_back) = (from, from, false);
     for step in 1..=DRAG_MOVES {
-        harness.event(Event::PointerMoved(from.lerp(to, step as f32 / DRAG_MOVES as f32)));
+        let next = from.lerp(to, step as f32 / DRAG_MOVES as f32);
+        let moved = next - hand;
+        hand = next;
+        if put_back {
+            harness.event(Event::PointerMoved(from));
+        }
+        pointer += moved;
+        harness.event(Event::MouseMoved(moved));
+        harness.event(Event::PointerMoved(pointer));
         harness.run_steps(1);
         watch(harness);
+        put_back = harness.state().moving_on_model.is_some();
+        if put_back {
+            pointer = from;
+        }
     }
-    harness.event(button(to, false));
+    harness.event(button(pointer, false));
     harness.run_steps(DRAG_STEP_FRAMES);
 }
 

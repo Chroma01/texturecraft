@@ -281,13 +281,32 @@ mod tests {
         at
     }
 
-    /// Moves the pointer from `from` by `by` over `steps` frames, one move a frame as a mouse sends them, with `modifiers` held; returns where it ends
+    /// The hand moves the mouse by `by` over `steps` frames, one move a frame as a mouse sends them, with `modifiers` held, from where the system pointer is (`from`); returns where the system pointer ends.
+    /// The test window has no system pointer, and the put-back a running hold asks for (`CursorPosition`) reaches no window here, so this one acts as a desktop's: while the hold runs it is back at the press point after each frame and reports that as a move in the next frame (X11), the hand's next move read from there (Windows folds the put-back into it); the raw motion goes with every move (a locked pointer reports only that).
+    /// Each call starts where the last one left the pointer, so `from` is the press point while a hold runs
     fn drags(harness: &mut Harness, from: Pos2, by: Vec2, steps: usize, modifiers: Modifiers) -> Pos2 {
+        let (mut pointer, mut hand, mut put_back) = (from, from, false);
         for step in 1..=steps {
-            harness.event_modifiers(egui::Event::PointerMoved(from + by * (step as f32 / steps as f32)), modifiers);
+            let to = from + by * (step as f32 / steps as f32);
+            let moved = to - hand;
+            hand = to;
+            if put_back {
+                harness.event_modifiers(egui::Event::PointerMoved(from), modifiers);
+            }
+            pointer += moved;
+            harness.event_modifiers(egui::Event::MouseMoved(moved), modifiers);
+            harness.event_modifiers(egui::Event::PointerMoved(pointer), modifiers);
+            harness.step();
+            put_back = harness.state().moving_on_model.is_some();
+            if put_back {
+                pointer = from;
+            }
+        }
+        if put_back {
+            harness.event_modifiers(egui::Event::PointerMoved(from), modifiers);
             harness.step();
         }
-        from + by
+        pointer
     }
 
     /// A wheel step up where the pointer is, over a few frames as the wheel scrolls smoothly
