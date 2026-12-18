@@ -40,7 +40,7 @@ second copy split at every triangle corner. This is separate from the archive li
 not limit total process memory. The browser has no available RAM reading and relies on fallible
 array reservations. UV-tiled projects keep additional layouts on the source mesh only.
 When opening an existing project, exceeding the allowance for additional UV sets leaves
-the working layout intact. The importer reports the number of omitted layouts. The
+the working layout intact. The importer warns and `session.inspect` reports the number of omitted layouts. The
 embedded file keeps them for a later reopen with more memory. Fresh imports and mesh
 replacement still refuse over-budget layouts.
 
