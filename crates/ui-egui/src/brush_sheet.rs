@@ -288,11 +288,16 @@ pub(crate) fn brush_section(app: &mut TextureCraftApp, ui: &mut Ui) {
             "jitterAngle": percent(defaults.jitter_angle), "jitterPosition": percent(defaults.jitter_position),
         }),
         |ui| {
-            // The dab strip on a well; `Fill` takes the strip's height from the picture's own aspect
+            // Render the strip at its own aspect, independently of the stamp in Orientation.
             Stack::new().surface(SurfaceKind::Well).show(ui, |ui, _| {
-                let strip = |tint| AppThumbKey::brush(BrushPicture::jitter(&brush, image.as_ref(), tint), BRUSH_SHEET);
-                let aspect = ThumbAspect::from_ratio(BrushPicture::jitter(&brush, image.as_ref(), text_tint(ui)).aspect());
-                thumbs.picture(t("Jitter preview"), strip(text_tint(ui))).aspect(aspect).checker(false).extent(PictureSize::Fill).show(ui);
+                let ink = craft::ui::style::rgba_color(Env::of(ui).tokens.color.text.normal);
+                let strip = BrushPicture::jitter(&brush, image.as_ref(), [ink.r(), ink.g(), ink.b()]);
+                thumbs
+                    .picture(t("Jitter preview"), AppThumbKey::brush(strip, "brush-sheet.jitter"))
+                    .checker(false)
+                    .extent(PictureSize::Fill)
+                    .over(crate::brush_pictures::jitter_border)
+                    .show(ui);
             });
             percent_slider(ui, &queue, "Size Jitter", "jitterSize", brush.jitter_size, FRACTION_PERCENT);
             percent_slider(ui, &queue, "Flow Jitter", "jitterFlow", brush.jitter_flow, FRACTION_PERCENT);
