@@ -142,11 +142,10 @@ impl TextureCraftApp {
 
         let (theme, mode) = self.ui.prefs.brightness.theme();
         let mut root = RootEnv::new().theme(theme).mode(mode).scale(Scale::new(scale)).accents(Some(self.ui.prefs.accent.seeds()));
+        // Enter commits a typed number and returns subsequent keys to the shortcuts.
+        root.values.set(NumberKeys::Bar);
         // As the shortcuts always did, a held key runs its command again on each repeat
         root.shortcuts_repeat = true;
-        // As TextureCraft's number fields always did, Enter commits a typed value and ends the edit, so the field
-        // goes back to showing its value and the next keys are the shortcuts' again
-        root.values.set(NumberKeys::Bar);
 
         // Show or Hide Panels on another key leaves Tab to focus traversal and the shortcuts
         let tab = craft::keymap::Chord::parse("Tab").ok();
