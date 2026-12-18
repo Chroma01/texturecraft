@@ -119,7 +119,7 @@ pub(super) fn shade_for_view(app: &TextureCraftApp, texture_set_index: Option<us
 
 /// The edges of `texture_set` drawn in the theme's accent, in linear light as the shader blends it
 pub(super) fn set_highlight(ui: &Ui, texture_set: usize) -> SetHighlight {
-    let [r, g, b] = Env::of(ui).tokens.color.accent.solid.to_linear();
+    let [r, g, b] = Env::of(ui).tokens.color.accent.indicator.to_linear();
 
     SetHighlight { set: texture_set, color: [r as f32, g as f32, b as f32] }
 }

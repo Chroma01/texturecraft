@@ -262,7 +262,7 @@ pub(crate) fn dial_ring(cx: &ContentPainterCx, rect: Rect, angle: f32) {
     let at = |reach: f32| pos2(center.x + reach * cos, center.y - reach * sin);
     cx.with_draw(|draw| {
         draw.stroke(&PaintShape::Circle(center, ring), StrokeWidth::Thin, draw.role(|colors| colors.line.control_edge));
-        draw.stroke(&PaintShape::Path(vec![at(ring - TICK_REACH), at(ring + TICK_REACH)]), StrokeWidth::Medium, draw.role(|colors| colors.accent.solid));
+        draw.stroke(&PaintShape::Path(vec![at(ring - TICK_REACH), at(ring + TICK_REACH)]), StrokeWidth::Medium, draw.role(|colors| colors.accent.indicator));
     });
 }
 
@@ -300,7 +300,7 @@ pub(crate) fn alignment_picture(cx: &ContentPainterCx, rect: Rect, alignment: Al
     };
     cx.with_draw(|draw| {
         draw.stroke(&PaintShape::Path(line(-1.0, 1.0, 0.0)), StrokeWidth::Thin, draw.role(|colors| colors.text.muted));
-        draw.stroke(&PaintShape::Path(stamp), StrokeWidth::Medium, draw.role(|colors| colors.accent.solid));
+        draw.stroke(&PaintShape::Path(stamp), StrokeWidth::Medium, draw.role(|colors| colors.accent.indicator));
     });
 }
 
