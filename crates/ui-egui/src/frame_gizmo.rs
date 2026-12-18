@@ -524,7 +524,7 @@ pub(crate) fn is_lit(state: &StateSet) -> bool {
 
 /// The colour of a shaft or ring in `color`: the accent's hover colour while its handle is lit
 fn lit_color(style: &StyleCx<'_>, color: StyleColor, state: &StateSet) -> StyleColor {
-    if is_lit(state) { style.color(style.tokens.color.accent.hover) } else { color }
+    if is_lit(state) { style.color(style.tokens.color.accent.indicator_hover) } else { color }
 }
 
 /// A turn ring through `ring` in `color` (lit: the accent) over the overlay halo, so it reads on any model
