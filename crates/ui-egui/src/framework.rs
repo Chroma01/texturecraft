@@ -24,6 +24,7 @@ use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::runtime::pen::PenSource;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::embed::{self, CloseDecision};
+use craft::ui::text::NumberKeys;
 use craft::window::policy::Decision;
 use craft::window::system::WindowSystem;
 
@@ -143,6 +144,9 @@ impl TextureCraftApp {
         let mut root = RootEnv::new().theme(theme).mode(mode).scale(Scale::new(scale)).accents(Some(self.ui.prefs.accent.seeds()));
         // As the shortcuts always did, a held key runs its command again on each repeat
         root.shortcuts_repeat = true;
+        // As TextureCraft's number fields always did, Enter commits a typed value and ends the edit, so the field
+        // goes back to showing its value and the next keys are the shortcuts' again
+        root.values.set(NumberKeys::Bar);
 
         // Show or Hide Panels on another key leaves Tab to focus traversal and the shortcuts
         let tab = craft::keymap::Chord::parse("Tab").ok();

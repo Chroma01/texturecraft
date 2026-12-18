@@ -100,6 +100,7 @@ mod resources_updater;
 mod sample_project;
 mod settings_window;
 mod shader_panel;
+mod shared_controls;
 mod shelf_drop;
 mod shelf_hover_preview;
 mod shelf_menu;
