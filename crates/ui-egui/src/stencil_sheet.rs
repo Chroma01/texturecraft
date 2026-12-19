@@ -290,6 +290,14 @@ mod tests {
         let thumbs = Thumbs::new(&ctx, std::sync::Arc::default());
         let key = AppThumbKey::stencil(&image);
 
+        // Wait for the worker's repaint between frames. A busy runner can otherwise use all the
+        // frames before the worker is scheduled. Coalesce wakes as a window's event loop would.
+        let (notify, repaint) = std::sync::mpsc::sync_channel(1);
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = notify.try_send(());
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+
         // The store makes the texture on a later frame; its upload carries the wrap mode
         let mut texture = None;
         let mut options = None;
@@ -304,7 +312,7 @@ mod tests {
             }
             // No renderer takes the frame's uploads
             frame.textures_delta.clear();
-            if options.is_some() {
+            if options.is_some() || repaint.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).is_err() {
                 break;
             }
         }
