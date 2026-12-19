@@ -345,8 +345,10 @@ mod tests {
         let ThumbRender::Ready(strip) = picture.render(&ThumbRequest::for_cell(288.0, 1.0)) else {
             panic!("the default brush has a preview");
         };
+
         let middle = strip.pixels.chunks(strip.size[0]).nth(strip.size[1] / 2).unwrap();
         let dabs = middle.split(|pixel| pixel.a() == 0).filter(|run| !run.is_empty()).count();
+
         assert_eq!(dabs, 6);
     }
 

@@ -126,7 +126,7 @@ impl TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         feed_pen(ctx);
 
-        // TextureCraft applies the interface scale itself (`logic`), so the runtime keeps the zoom it applied last.
+        // Keep the current zoom because TextureCraft applies the interface scale in `logic`
         let scale = ctx.zoom_factor();
         embed::before_input(ctx, |output| self.frame_input(ctx, output, scale));
     }
@@ -142,8 +142,10 @@ impl TextureCraftApp {
 
         let (theme, mode) = self.ui.prefs.brightness.theme();
         let mut root = RootEnv::new().theme(theme).mode(mode).scale(Scale::new(scale)).accents(Some(self.ui.prefs.accent.seeds()));
-        // Enter commits a typed number and returns subsequent keys to the shortcuts.
+
+        // Enter commits a typed number and returns subsequent keys to the shortcuts
         root.values.set(NumberKeys::Bar);
+
         // As the shortcuts always did, a held key runs its command again on each repeat
         root.shortcuts_repeat = true;
 
@@ -155,6 +157,7 @@ impl TextureCraftApp {
         if let Some(catalog) = self.bindings.catalog() {
             commands = commands.catalog(catalog);
         }
+
         FrameInput::new(root).commands(commands).host(Arc::clone(&self.framework_host))
     }
 

@@ -565,8 +565,12 @@ pub(crate) fn move_handles(
 /// apart from the accent) over the overlay halo, so it reads on any model, as the outline was before the move to
 /// craft-libs
 pub(crate) fn dashed_outline(draw: &Draw<'_>, style: &StyleCx<'_>, points: &[Pos2]) {
+    const DASH_LENGTH_POINTS: f32 = 6.0;
+    const GAP_LENGTH_POINTS: f32 = 4.0;
+
     let overlay = &style.tokens.color.overlay;
-    let pattern = Dashes::new(6.0, 4.0);
+    let pattern = Dashes::new(DASH_LENGTH_POINTS, GAP_LENGTH_POINTS);
+
     draw.dashed(points, pattern, StrokeWidth::Thick, style.color(overlay.halo));
     draw.dashed(points, pattern, StrokeWidth::Thin, style.color(overlay.cursor));
 }

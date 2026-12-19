@@ -96,17 +96,17 @@ fn letter_run(letter: &str, color: StyleColor) -> TextRun<'_> {
     TextRun::new(letter).role(TypeRole::Caption).color(color)
 }
 
-/// The side of the gizmo's square: an axis line `arm` long and a letter `letter` across after it, each way from the centre.
-fn side_for(arm: f32, letter: f32) -> f32 {
-    2.0 * (arm + letter)
+/// The side of the gizmo's square: space for the arm and its letter in either direction from the centre.
+fn gizmo_side(arm_length: f32, letter_size: f32) -> f32 {
+    2.0 * (arm_length + letter_size)
 }
 
-/// Where an axis pointing along `direction` (at most one point long) ends and where its letter, `letter` across, is
+/// Where an axis pointing along `direction` (at most one point long) ends and where its letter, `letter_size` across, is
 /// centred, in a gizmo centred on `center` that reaches `reach` from it: the letter at the end of the reach, the line
 /// stopping short of it.
-fn axis_mark(center: egui::Pos2, reach: f32, letter: f32, direction: Vec2) -> (egui::Pos2, egui::Pos2) {
-    let arm = (reach - letter).max(0.0);
-    (center + direction * arm, center + direction * (arm + letter * 0.5))
+fn axis_mark(center: egui::Pos2, reach: f32, letter_size: f32, direction: Vec2) -> (egui::Pos2, egui::Pos2) {
+    let arm_length = (reach - letter_size).max(0.0);
+    (center + direction * arm_length, center + direction * (arm_length + letter_size * 0.5))
 }
 
 /// `v`, or zero when a degenerate view made it not a number.
@@ -138,8 +138,8 @@ impl Component for AxisGizmo {
 
     /// A square that holds an axis line `arm` long and its letter after it, in any direction
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let letter = self.axes.iter().map(|axis| cx.layout(&letter_run(axis.letter, cx.style.text)).size().max_elem()).fold(0.0, f32::max);
-        Vec2::splat(side_for(cx.style.arm, letter))
+        let largest_letter_size = self.axes.iter().map(|axis| cx.layout(&letter_run(axis.letter, cx.style.text)).size().max_elem()).fold(0.0, f32::max);
+        Vec2::splat(gizmo_side(cx.style.arm, largest_letter_size))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -147,6 +147,7 @@ impl Component for AxisGizmo {
         let draw = ui.draw();
         let center = rect.center();
         let reach = rect.width().min(rect.height()) * 0.5;
+
         for axis in &self.axes {
             let color = match axis.hue {
                 Hue::Red => cx.style.red,
@@ -175,11 +176,12 @@ mod tests {
     fn each_axis_shows_a_line_as_long_as_the_arm_before_its_letter_inside_the_square() {
         let arm = 16.0;
         for letter in [6.0, 9.0, 14.0, 20.0] {
-            let side = side_for(arm, letter);
+            let side = gizmo_side(arm, letter);
             let square = Rect::from_center_size(Pos2::ZERO, Vec2::splat(side));
             for direction in [vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(-0.6, 0.8), vec2(0.2, 0.1)] {
                 let (end, letter_center) = axis_mark(square.center(), side * 0.5, letter, direction);
                 let line = (end - square.center()).length();
+
                 assert!((line - arm * direction.length()).abs() < 1e-3, "{letter}: the line runs the arm, foreshortened ({line})");
                 let letter_box = Rect::from_center_size(letter_center, Vec2::splat(letter));
                 assert!(square.expand(1e-3).contains_rect(letter_box), "{letter}: the letter stays in the square");

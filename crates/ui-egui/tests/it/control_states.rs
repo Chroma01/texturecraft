@@ -28,6 +28,7 @@ fn painted_texts(harness: &Harness<'_, TextureCraftApp>) -> Vec<(String, egui::C
     fn flatten(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
         match shape {
             egui::Shape::Vec(inner) => inner.iter().for_each(|shape| flatten(shape, out)),
+            egui::Shape::PaintChunk(inner) => inner.iter().for_each(|shape| flatten(&shape.shape, out)),
             egui::Shape::Text(text) => {
                 let color = text.galley.job.sections.first().map_or(text.fallback_color, |section| section.format.color);
                 let color = if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color };
@@ -46,7 +47,7 @@ fn ink_of(harness: &Harness<'_, TextureCraftApp>, text: &str) -> egui::Color32 {
     painted_texts(harness).into_iter().find(|(painted, _)| painted == text).map(|(_, color)| color).unwrap_or_else(|| panic!("{text} is painted"))
 }
 
-/// How bright a colour reads on the dark theme: its alpha-weighted luminance
+/// How bright a colour reads on the dark theme: its alpha-weighted gamma-space brightness
 fn brightness(color: egui::Color32) -> f32 {
     let [r, g, b, a] = color.to_normalized_gamma_f32();
     (0.2126 * r + 0.7152 * g + 0.0722 * b) * a
@@ -64,6 +65,7 @@ fn mesh_export_options(harness: &mut Harness<'_, TextureCraftApp>) {
 fn apply_triangulation_is_greyed_with_its_name() {
     let mut harness = app();
     mesh_export_options(&mut harness);
+
     let (greyed, usable) = (ink_of(&harness, "Apply triangulation"), ink_of(&harness, "Recompute vertex normals"));
     assert!(brightness(greyed) < brightness(usable), "the disabled option's name is dimmer than a usable one's: {greyed:?} against {usable:?}");
 }
@@ -75,6 +77,7 @@ fn an_item_without_a_function_yet_is_greyed_in_the_menu_bar() {
     harness.run_steps(SETTLE_FRAMES);
     harness.get_by_label_contains("More Save Options").click();
     harness.run_steps(SETTLE_FRAMES);
+
     let item = harness.get_by_label_contains("Save and Reduce File Size");
     assert!(item.accesskit_node().is_disabled(), "Save and Reduce File Size has no function yet and shows greyed");
 }
@@ -82,6 +85,7 @@ fn an_item_without_a_function_yet_is_greyed_in_the_menu_bar() {
 #[test]
 fn enter_ends_the_edit_of_a_properties_number_field() {
     let mut harness = app();
+
     // Properties' Size, right of the top bar's
     let focused = |harness: &Harness<'_, TextureCraftApp>| {
         harness.query_all_by_label("Size").any(|node| node.accesskit_node().role() == Role::SpinButton && node.is_focused())
